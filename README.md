@@ -345,6 +345,8 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `site,site=<label>,check=<health\|up>` | `up reachable code latency_ms db_ok cert_days` (TELEMETRY_SITES=1; `site_up` is what Pane's Sites page reads) |
 | `site_probe` | `sites healthy control_ok` (TELEMETRY_SITES=1) |
 | `heartbeat,check=<name>` | `ok age_s period_s` (HEARTBEATS_DIR status files) |
+| `db,cluster=<name>` | `up in_recovery connections connections_max queries_per_s replication_lag_s streaming replicas_streaming disk_used_percent data_readonly mem_used_percent cpu_percent` (TELEMETRY_POSTGRES=1; Pane's Databases page) |
+| `db_slot,cluster=<name>,slot=<slot>` | `active retained_bytes` (TELEMETRY_POSTGRES=1, the primary's replication slots) |
 | `telemetry_sends,kind=<kind>` | `listed=1`, one per kind of reading this box is set up to send |
 
 `telemetry_sends` lists the kinds of reading this box is set up to send: `telemetry` always, `gpu`
@@ -408,6 +410,31 @@ Set `HEARTBEATS_DIR` to the folder (Chonky: `C:\scripts\status`). Each `*.json` 
 - `ok` on Pane is 1 only if the file says ok and the age is within the period.
 - Bad files and entries are reported by name and number, never by their text, and skipped.
 - Limits: 64 files of 64 KiB each, and 500 checks in all.
+
+### Postgres (dbserver and dbserver-2)
+
+With `TELEMETRY_POSTGRES=1` in `.env`, each cycle asks this box's Postgres one read-only question over the
+local socket and sends the `db` and `db_slot` lines above (OPS-61, OPS-127). When Postgres doesn't answer,
+`db_up=0` still goes out with the disk numbers, so Pane shows it down rather than quiet. `data_readonly=1`
+means the data directory's filesystem went read-only, which is how dbserver-2 failed on Nov 27.
+`TELEMETRY_PG_CLUSTER` names the series (default: the hostname).
+
+It connects as the role `telemetry`, which holds only `pg_monitor`. There's no password: Postgres lets this
+box's run user in as `telemetry` over the socket by peer authentication with an ident map. Set it up once
+per box, one step at a time. Postgres 18 on Ubuntu keeps these files in `/etc/postgresql/18/main/`.
+
+1. **The role** (on the primary only; a physical standby gets it through replication):
+   `sudo -u postgres psql -c "CREATE ROLE telemetry LOGIN; GRANT pg_monitor TO telemetry;"`
+2. **The ident map:** add `telemetry  <run user>  telemetry` to `pg_ident.conf`. The run user is the
+   `User=` in `/etc/systemd/system/system-telemetry.service`.
+3. **The pg_hba line:** add `local  postgres  telemetry  peer map=telemetry` to `pg_hba.conf`, **above** the
+   other `local` lines, since the first match wins.
+4. `sudo systemctl reload postgresql`, then set `TELEMETRY_POSTGRES=1` in this checkout's `.env`.
+
+Check: `psql -X -h /var/run/postgresql -U telemetry -d postgres -c "select pg_is_in_recovery()"`, run as
+the run user, answers without asking for a password. Within a minute, Pane's Databases page shows the box.
+
+The query rate is worked out from the previous cycle's count, kept in `~/.local/state/telemetry/postgres.json`.
 
 ### Checking it is arriving
 

@@ -48,6 +48,7 @@ check "no temp files left in secrets/" test "$(ls -A "$box/secrets")" = pane_tok
 check ".env is 0600 and the run user's" test "$(stat -c '%a %U' "$box/.env")" = "600 $USER_T"
 check "the token is not in .env" bash -c '! grep -qF "$1" "$2"' _ "$TOKEN" "$box/.env"
 check "site probes off by default" envis 'TELEMETRY_SITES=0'
+check "Postgres readings off by default" envis 'TELEMETRY_POSTGRES=0'
 
 echo "== the token is accepted under en_US.UTF-8 too (bash's =~ ranges follow the locale)"
 loc=""
@@ -88,6 +89,15 @@ printf 'none\n%s\n\nn\ny\nnone\n' "$URL" >"$work/answers"
 TELEMETRY_TTY_R="$work/answers" TELEMETRY_TTY_W=/dev/null run --reconfigure --run-user "$USER_T" || fail "--reconfigure failed" "$(tail -n 6 "$out")"
 check "--reconfigure asked its questions (MQTT off now)" envis 'MQTT_HOST='
 check "--reconfigure keeps them on" envis 'TELEMETRY_SITES=1'
+echo "== --postgres turns the Postgres readings on; a rerun keeps them; --no-postgres turns them off"
+run --profile host --pane-url "$URL" --run-user "$USER_T" --postgres || fail "--postgres failed" "$(tail -n 6 "$out")"
+check "--postgres: TELEMETRY_POSTGRES=1" envis 'TELEMETRY_POSTGRES=1'
+check "--postgres: it says so" has 'Postgres readings are on'
+check "--postgres leaves the site probes as they were" envis 'TELEMETRY_SITES=1'
+run --profile host --pane-url "$URL" --run-user "$USER_T" || fail "rerun without --postgres failed" "$(tail -n 6 "$out")"
+check "a rerun without --postgres keeps it on" envis 'TELEMETRY_POSTGRES=1'
+run --profile host --pane-url "$URL" --run-user "$USER_T" --no-postgres || fail "--no-postgres failed" "$(tail -n 6 "$out")"
+check "--no-postgres: TELEMETRY_POSTGRES=0" envis 'TELEMETRY_POSTGRES=0'
 run --profile host --pane-url "$URL" --run-user "$USER_T" --no-sites || fail "--no-sites failed" "$(tail -n 6 "$out")"
 check "--no-sites: TELEMETRY_SITES=0" envis 'TELEMETRY_SITES=0'
 run --profile host --pane-url "$URL" --run-user "$USER_T" || fail "rerun after --no-sites failed" "$(tail -n 6 "$out")"
@@ -222,6 +232,7 @@ expect_refused "an empty token" "!!! that isn't a Pane token" "" -- --profile ho
 expect_refused "an unknown option" '!!! unknown argument' '' -- --profile host --pane-url "$URL" --force
 expect_refused "--sites without fleet mode" '!!! --sites/--no-sites are for fleet mode' '' -- --sites
 expect_refused "--no-sites without fleet mode" '!!! --sites/--no-sites are for fleet mode' '' -- --no-sites
+expect_refused "--postgres without fleet mode" '!!! --postgres/--no-postgres are for fleet mode' '' -- --postgres
 check "a refused token is never echoed" bash -c '! grep -q "pw_abc" "$1"' _ "$out"
 
 echo

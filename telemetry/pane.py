@@ -198,6 +198,22 @@ def site_lines(results, control):
     return lines
 
 
+def db_lines(reading):
+    """Lines for postgres.read()'s reading: db_<field>{cluster} and db_slot_<field>{cluster, slot}."""
+    if not reading:
+        return []
+    c = reading.get("cluster")
+    f = reading.get("fields") or {}
+    order = ("up", "in_recovery", "connections", "connections_max", "queries_per_s", "replication_lag_s",
+             "streaming", "replicas_streaming", "disk_used_percent", "data_readonly", "mem_used_percent",
+             "cpu_percent")
+    lines = [_line("db", [("cluster", c)], [(k, f.get(k)) for k in order])]
+    for s in reading.get("slots") or []:
+        lines.append(_line("db_slot", [("cluster", c), ("slot", s.get("slot"))],
+                           [("active", s.get("active")), ("retained_bytes", s.get("retained_bytes"))]))
+    return [x for x in lines if x]
+
+
 def sends_lines(kinds):
     """One telemetry_sends line per kind this box is set up to send, in a fixed order."""
     return [f"telemetry_sends,kind={_tag(k)} listed=1" for k in sorted(set(kinds or []))]

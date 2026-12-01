@@ -7,6 +7,7 @@ Reads role flags from config and runs the enabled collectors:
   TELEMETRY_HOST   -> linux_host.read_host (Linux psutil/hwmon)
   TELEMETRY_SITES  -> sites.probe_all (public sites' /api/health; Pane output only)
   HEARTBEATS_DIR   -> heartbeats.read_all (status files from occasional jobs; Pane output only)
+  TELEMETRY_POSTGRES -> postgres.read (this box's Postgres, Linux; Pane output only)
 
 Data is collected once, then sent to each enabled output independently:
   PANE_URL set  -> pane.push   (Influx line protocol to Pane)
@@ -32,6 +33,7 @@ from . import mqtt as publisher
 from . import pane
 from . import sites
 from . import heartbeats
+from . import postgres
 
 dbg = config.dbg
 
@@ -77,6 +79,8 @@ def sending_kinds(folders):
         kinds.append("site")
     if folders:   # HEARTBEATS_DIR when set (even if missing: then it's a gap), the updater's folder if it exists
         kinds.append("heartbeat")
+    if config.TELEMETRY_POSTGRES and config.IS_LINUX:
+        kinds.append("db")    # not db_slot: a standby, or a primary with no slots, rightly sends none
     return kinds
 
 
@@ -128,7 +132,23 @@ def run_once():
                           "one entry per check", f"{type(e).__name__}: {e}",
                           "this is a bug in telemetry/heartbeats.py; host and GPU data still go out")
 
-    if not gpus and not host and not site_results and site_control is None and not beats:
+    # This box's Postgres goes to Pane only. Fenced off like the rest: a bug here must not cost the host
+    # data. A Postgres that's down still gives a reading (up=0), so it shows as down on Pane, not quiet.
+    pg = None
+    if config.TELEMETRY_POSTGRES and config.IS_LINUX:
+        try:
+            pg = postgres.read(host)
+            if pg["problem"]:
+                config.report("Postgres couldn't be read", f"ask Postgres as {config.PG_ROLE} on {config.PG_SOCKET_DIR}",
+                              "one JSON answer", pg["problem"],
+                              "check Postgres is running and the telemetry role and pg_hba line exist "
+                              "(README, \"Postgres\"); db_up=0 goes to Pane meanwhile")
+        except Exception as e:
+            config.report("Postgres reading crashed", "read this box's Postgres", "one reading",
+                          f"{type(e).__name__}: {e}",
+                          "this is a bug in telemetry/postgres.py; host and GPU data still go out")
+
+    if not gpus and not host and not site_results and site_control is None and not beats and not pg:
         print("No GPUs, no host data, no site probes and no heartbeat files; nothing to publish "
               "(check TELEMETRY_NVIDIA / TELEMETRY_LHM / TELEMETRY_HOST / TELEMETRY_SITES / "
               "HEARTBEATS_DIR).",
@@ -158,6 +178,7 @@ def run_once():
             results.append(pane.push(pane.to_lines(gpus, models, host)
                                      + pane.site_lines(site_results, site_control)
                                      + pane.heartbeat_lines(beats)
+                                     + pane.db_lines(pg)
                                      + pane.sends_lines(sending_kinds(folders))))
         except Exception as e:
             config.report("Pane output crashed", "build and push the Pane lines",

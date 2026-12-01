@@ -116,6 +116,17 @@ TELEMETRY_LHM = _flag("TELEMETRY_LHM", "0")         # run LibreHardwareMonitor r
 LHM_GPUS = _flag("LHM_GPUS", "0")                   # include GPUs from LHM (Arc boxes)
 TELEMETRY_HOST = _flag("TELEMETRY_HOST", "0")       # run psutil host collector (Linux)
 TELEMETRY_SITES = _flag("TELEMETRY_SITES", "0")     # probe the public sites' health (pane only)
+TELEMETRY_POSTGRES = _flag("TELEMETRY_POSTGRES", "0")  # read this box's Postgres (dbserver, dbserver-2)
+
+# ---------------------------------------------------------------------------
+# Postgres (TELEMETRY_POSTGRES=1, Linux): telemetry/postgres.py. Read-only, as PG_ROLE over the local
+# socket by peer auth (README, "Postgres"). PG_CLUSTER names the series on Pane (default: hostname).
+# ---------------------------------------------------------------------------
+PG_CLUSTER = os.environ.get("TELEMETRY_PG_CLUSTER", "").strip()
+PG_ROLE = os.environ.get("TELEMETRY_PG_ROLE", "telemetry").strip() or "telemetry"
+PG_SOCKET_DIR = os.environ.get("TELEMETRY_PG_SOCKET_DIR", "/var/run/postgresql").strip() or "/var/run/postgresql"
+# Where to measure the disk when Postgres can't be asked for its data directory (it's down).
+PG_DATA_DIR_FALLBACK = os.environ.get("TELEMETRY_PG_DATA_DIR", "/var/lib/postgresql").strip() or "/var/lib/postgresql"
 
 # ---------------------------------------------------------------------------
 # Site probes (TELEMETRY_SITES=1, pane only): GET each https URL in sites.txt every cycle and report
