@@ -1,5 +1,6 @@
 """Postgres on this box (TELEMETRY_POSTGRES=1; dbserver and dbserver-2): OPS-61, with OPS-127's replication
-and disk checks. Read-only, through psql on the local socket, as a role with pg_monitor and nothing else.
+and disk checks. Read-only, through psql on the local socket, as a role with pg_read_all_settings and pg_read_all_stats
+and nothing else.
 
 What it reads, once a cycle (one query, answered as one JSON object):
   up                 1 if Postgres answered, 0 if not (the row is still sent, so "down" isn't "quiet")
@@ -18,7 +19,7 @@ And per replication slot, on the primary: active (1/0) and retained_bytes (WAL i
 Pane's names: db_<field>{cluster=...} and db_slot_<field>{cluster=..., slot=...}. The cluster label is
 TELEMETRY_PG_CLUSTER, or this box's hostname.
 
-Access (README, "Postgres"): role `telemetry`, LOGIN, member of pg_monitor; pg_hba lets this box's run user
+Access (README, "Postgres"): role `telemetry`, LOGIN, member of pg_read_all_settings and pg_read_all_stats; pg_hba lets this box's run user
 in as `telemetry` over the local socket only, by peer with an ident map. No password anywhere.
 """
 

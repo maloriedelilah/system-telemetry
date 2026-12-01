@@ -419,12 +419,15 @@ local socket and sends the `db` and `db_slot` lines above (OPS-61, OPS-127). Whe
 means the data directory's filesystem went read-only, which is how dbserver-2 failed on Nov 27.
 `TELEMETRY_PG_CLUSTER` names the series (default: the hostname).
 
-It connects as the role `telemetry`, which holds only `pg_monitor`. There's no password: Postgres lets this
+It connects as the role `telemetry`, which holds only `pg_read_all_settings` (for the data directory)
+and `pg_read_all_stats` (for replication and the connection count). `pg_read_all_stats` also lets the role
+see other sessions' full query text in `pg_stat_activity`. The collector only counts rows and never reads
+it, but a role that can see replication lag can't avoid that. There's no password: Postgres lets this
 box's run user in as `telemetry` over the socket by peer authentication with an ident map. Set it up once
 per box, one step at a time. Postgres 18 on Ubuntu keeps these files in `/etc/postgresql/18/main/`.
 
 1. **The role** (on the primary only; a physical standby gets it through replication):
-   `sudo -u postgres psql -c "CREATE ROLE telemetry LOGIN; GRANT pg_monitor TO telemetry;"`
+   `sudo -u postgres psql -c "CREATE ROLE telemetry LOGIN; GRANT pg_read_all_settings, pg_read_all_stats TO telemetry;"`
 2. **The ident map:** add `telemetry  <run user>  telemetry` to `pg_ident.conf`. The run user is the
    `User=` in `/etc/systemd/system/system-telemetry.service`.
 3. **The pg_hba line:** add `local  postgres  telemetry  peer map=telemetry` to `pg_hba.conf`, **above** the
@@ -434,7 +437,8 @@ per box, one step at a time. Postgres 18 on Ubuntu keeps these files in `/etc/po
 Check: `psql -X -h /var/run/postgresql -U telemetry -d postgres -c "select pg_is_in_recovery()"`, run as
 the run user, answers without asking for a password. Within a minute, Pane's Databases page shows the box.
 
-The query rate is worked out from the previous cycle's count, kept in `~/.local/state/telemetry/postgres.json`.
+The query rate is measured inside each run: the transaction count is read, then read again 2 s later, so
+nothing is kept between cycles.
 
 ### Checking it is arriving
 
