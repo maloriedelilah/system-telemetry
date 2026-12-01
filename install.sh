@@ -22,6 +22,9 @@
 #   --sites        also probe the public sites in sites.txt (TELEMETRY_SITES=1; pane only, OPS-59).
 #   --no-sites     turn them off. With neither, the box keeps what its .env already says, so a rerun
 #                  (or --reconfigure) never quietly stops pane probing the sites.
+#   --postgres     also read this box's Postgres (TELEMETRY_POSTGRES=1; dbserver and dbserver-2, OPS-61).
+#                  It needs the telemetry role and pg_hba line first (README, "Postgres").
+#   --no-postgres  turn it off. With neither, the box keeps what its .env already says.
 #   The install dir must be root's in fleet mode, as update.sh requires: secrets/ is safe only
 #   inside a directory the run user can't rearrange.
 #
@@ -52,7 +55,7 @@ INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TTY_R="${TELEMETRY_TTY_R:-/dev/tty}"      # terminal for reading answers (overridable for tests)
 TTY_W="${TELEMETRY_TTY_W:-/dev/tty}"      # terminal for writing prompts
 RECONFIGURE=0
-PROFILE="" PANE_URL_ARG="" MODELS_ARG="" RUN_USER_ARG="" TOKEN_STDIN=0 SITES="" RING=""
+PROFILE="" PANE_URL_ARG="" MODELS_ARG="" RUN_USER_ARG="" TOKEN_STDIN=0 SITES="" RING="" POSTGRES=""
 # Where the updater pieces go; overridable for the tests (same names update.sh and autoupdate.sh use).
 UNIT_DIR="${TELEMETRY_UNIT_DIR:-/etc/systemd/system}"
 SBIN_DIR="${TELEMETRY_SBIN:-/usr/local/sbin}"
@@ -77,6 +80,8 @@ while [[ $# -gt 0 ]]; do
         --token-stdin) TOKEN_STDIN=1; shift ;;
         --sites)       SITES=1; shift ;;
         --no-sites)    SITES=0; shift ;;
+        --postgres)    POSTGRES=1; shift ;;
+        --no-postgres) POSTGRES=0; shift ;;
         --ring)        RING="${2:-}"; shift 2 || shift ;;
         *) report "unknown argument" "read the command line" \
                "--reconfigure, or --profile host|gpu|vm --pane-url URL [--models ...] [--run-user NAME] [--token-stdin] [--sites], and --ring canary|main|off" \
@@ -242,6 +247,7 @@ LHM_URL=$LHM_URL
 LHM_GPU_INCLUDE=$LHM_INC
 TELEMETRY_HOST=$HOST_STATS
 TELEMETRY_SITES=$SITES
+TELEMETRY_POSTGRES=$POSTGRES
 
 MODEL_SOURCE=$MODEL_SOURCE
 MODEL_API_URL=$MODEL_URL
@@ -314,12 +320,21 @@ elif [[ -n "$SITES" ]]; then
     report "--sites/--no-sites are for fleet mode" "read the options" "--profile ... --sites" "--sites or --no-sites without --profile" \
         "add --profile (the interactive install keeps whatever .env says). Nothing was changed."
     exit 2
+elif [[ -n "$POSTGRES" ]]; then
+    report "--postgres/--no-postgres are for fleet mode" "read the options" "--profile ... --postgres" "--postgres or --no-postgres without --profile" \
+        "add --profile (the interactive install keeps whatever .env says). Nothing was changed."
+    exit 2
 fi
 # With neither --sites nor --no-sites, keep what .env says now (Errata, OPS-59 Blocker: a rerun or
 # --reconfigure dropped it, and pane stopped probing every site with nothing to say so).
 if [[ -z "$SITES" ]]; then
     SITES=0
     grep -qsx 'TELEMETRY_SITES=1' "$INSTALL_DIR/.env" && SITES=1
+fi
+# The same for Postgres (OPS-61): a rerun or --reconfigure must never quietly stop dbserver reporting.
+if [[ -z "$POSTGRES" ]]; then
+    POSTGRES=0
+    grep -qsx 'TELEMETRY_POSTGRES=1' "$INSTALL_DIR/.env" && POSTGRES=1
 fi
 # The update ring (OPS-75): only these three words. With no --ring, what .env says now is kept,
 # so a fleet-mode rewrite never quietly moves a canary back to main.
@@ -371,6 +386,7 @@ LHM_URL=http://localhost:8085/data.json
 LHM_GPU_INCLUDE=
 TELEMETRY_HOST=1
 TELEMETRY_SITES=$SITES
+TELEMETRY_POSTGRES=$POSTGRES
 
 MODEL_SOURCE=$MODEL_SOURCE_F
 MODEL_API_URL=$MODEL_URL_F
@@ -383,6 +399,7 @@ ENV
     mv -f -T "$tmp" "$INSTALL_DIR/.env"
     say "Wrote $INSTALL_DIR/.env (profile $PROFILE)"
     if [[ "$SITES" == 1 ]]; then say "Site probes are on (TELEMETRY_SITES=1). --no-sites turns them off."; fi
+    if [[ "$POSTGRES" == 1 ]]; then say "Postgres readings are on (TELEMETRY_POSTGRES=1). --no-postgres turns them off."; fi
 }
 
 # ---------------------------------------------------------------------------
