@@ -22,8 +22,12 @@ relative to it (dir_fd, O_NOFOLLOW, O_NONBLOCK); then fstat must show a regular 
 by the folder's owner, under the size cap. INBOX_ROOT itself must not be writable by group or others,
 so a site can't swap its folder for a link. Contents are never echoed, and file names only by count.
 
+A site folder must also still be what install.sh made: the configured uid, telemetry's group, mode 2770.
+One that isn't (chowned to another uid, say) is refused whole and reported, with folder_ok=0 on Pane.
+The kind `unknown` is always taken, even with a kinds list: it's where pane_inbox puts an off-list kind.
+
 Floods: at most MAX_EVENT_FILES event files per site are taken a cycle; the rest wait for the next (never
-deleted unread), and `inbox,site=<s> waiting=<n>,refused=<n>` tells Pane how many are waiting.
+deleted unread), and `inbox,site=<s> waiting=<n>,refused=<n>,folder_ok=<1|0>` tells Pane how many are waiting.
 
 read() and commit() never raise. Linux only (dir_fd); elsewhere read() reports once and returns nothing.
 """
@@ -80,12 +84,26 @@ def _read_file(dfd, name, owner, cap):
 
 
 def _root_ok(root):
-    """INBOX_ROOT exists, is a real folder and isn't writable by group or others."""
+    """INBOX_ROOT exists, is a real folder, belongs to root or this process's user, and isn't writable by
+    group or others."""
     try:
         st = os.lstat(root)
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and not (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+    return (stat.S_ISDIR(st.st_mode) and not (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+            and st.st_uid in (0, os.geteuid()))
+
+
+def _folder_problem(st, uid):
+    """Why a site folder doesn't match what install.sh made for it, or "" (Errata, OPS-147: a folder
+    chowned to another uid must not be trusted with whatever its new owner writes)."""
+    if st.st_uid != uid:
+        return "owned by uid %d, not the configured %d" % (st.st_uid, uid)
+    if st.st_gid != os.getegid():
+        return "group %d, not telemetry's (%d)" % (st.st_gid, os.getegid())
+    if stat.S_IMODE(st.st_mode) != 0o2770:
+        return "mode %o, not 2770" % stat.S_IMODE(st.st_mode)
+    return ""
 
 
 def read(sites=None, root=None, now=None):
@@ -109,7 +127,7 @@ def read(sites=None, root=None, now=None):
         return out
     for site in sorted(sites):
         allowed = sites[site].get("kinds")
-        stats = {"waiting": 0, "refused": 0}
+        stats = {"waiting": 0, "refused": 0, "folder_ok": 1}
         out["stats"][site] = stats
         try:
             dfd = _open_dir(os.path.join(root, site))
@@ -119,7 +137,16 @@ def read(sites=None, root=None, now=None):
                       f"{type(e).__name__} (missing, or a link)", f"rerun install.sh with --inbox {site}:<uid>")
             continue
         try:
-            owner = os.fstat(dfd).st_uid
+            st_dir = os.fstat(dfd)
+            why = _folder_problem(st_dir, sites[site].get("uid"))
+            if why:
+                _say_once(("folder", site, why), "A site's inbox folder isn't as install.sh made it",
+                          f"checked {root}/{site}", f"uid {sites[site].get('uid')}, telemetry's group, mode 2770",
+                          why, f"if nobody changed it on purpose, find out who did; then rerun install.sh with "
+                               f"--inbox {site}:<uid>. Nothing is read from it until then")
+                stats["folder_ok"] = 0
+                continue
+            owner = st_dir.st_uid
             names = sorted(os.listdir(dfd))
             beats, evts = 0, 0
             totals = {}
@@ -129,7 +156,9 @@ def read(sites=None, root=None, now=None):
                 m = EVT_RE.fullmatch(name)
                 if m:
                     kind = m.group(1)
-                    if allowed is not None and kind not in allowed:
+                    # unknown is always taken: pane_inbox maps an off-list kind to it, and a counted unknown
+                    # event is the signal standards:alerts wants, not a file refused forever (Errata).
+                    if allowed is not None and kind not in allowed and kind != "unknown":
                         stats["refused"] += 1
                         continue
                     if evts >= MAX_EVENT_FILES:

@@ -439,8 +439,10 @@ sudo ./install.sh --profile host --pane-url http://100.92.61.42:8427 --inbox ama
 - **How it's read:** the folder is opened without following links and each file relative to it; a file
   counts only if it's a regular file with one link, owned by the folder's owner, under the size cap.
   Event files are deleted only after Pane has taken the push, and only if they're still the file that
-  was read. At most 500 event files per site a cycle; the rest wait. Each cycle sends
-  `inbox,site=<s> waiting=<n>,refused=<n>`, so Pane sees a backlog.
+  was read. At most 500 event files per site a cycle; the rest wait. The folder itself must still be what
+  install.sh made (the configured uid, the run user's group, 2770), and the root must belong to root or the
+  run user, or nothing is read from it. The kind `unknown` is always taken, kinds list or not. Each cycle
+  sends `inbox,site=<s> waiting=<n>,refused=<n>,folder_ok=<1|0>`, so Pane sees a backlog or a changed folder.
 
 ### Storage health (Linux, OPS-127)
 

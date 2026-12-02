@@ -63,8 +63,8 @@ check("events summed per site and kind", r["events"] == [("amazonapi", "code_reu
 check("a hard-linked file is refused, so its twin isn't counted twice (mindboard sends nothing)",
       not any(s == "mindboard" for s, _, _ in r["events"]), r["events"])
 check("refused: made-up kind, count 0, over the cap, not a number, oversize, a stray name, a link",
-      r["stats"]["amazonapi"] == {"waiting": 0, "refused": 7}, r["stats"]["amazonapi"])
-check("refused: both hard-linked names", r["stats"]["mindboard"] == {"waiting": 0, "refused": 2}, r["stats"]["mindboard"])
+      r["stats"]["amazonapi"] == {"waiting": 0, "refused": 7, "folder_ok": 1}, r["stats"]["amazonapi"])
+check("refused: both hard-linked names", r["stats"]["mindboard"] == {"waiting": 0, "refused": 2, "folder_ok": 1}, r["stats"]["mindboard"])
 check("the temp file is skipped, not refused", ".failed_signin.dddddddd.evt.tmp" not in [n for _, n, _ in r["taken"]])
 check("three files taken", sorted(n for _, n, _ in r["taken"]) == ["code_reuse.cccccccc.evt", "failed_signin.aaaaaaaa.evt",
                                                                    "failed_signin.bbbbbbbb.evt"], r["taken"])
@@ -73,8 +73,8 @@ lines = pane.inbox_lines(r)
 check("security_event lines labelled by the folder",
       "security_event,site=amazonapi,kind=failed_signin count=5" in lines and
       "security_event,site=amazonapi,kind=code_reuse count=1" in lines, lines)
-check("an inbox line per site", "inbox,site=amazonapi waiting=0,refused=7" in lines and
-      "inbox,site=mindboard waiting=0,refused=2" in lines, lines)
+check("an inbox line per site", "inbox,site=amazonapi waiting=0,refused=7,folder_ok=1" in lines and
+      "inbox,site=mindboard waiting=0,refused=2,folder_ok=1" in lines, lines)
 
 # commit: deletes what was taken, only if it's still the same file
 os.replace(os.path.join(root, "amazonapi", "failed_signin.bbbbbbbb.evt"), os.path.join(root, "amazonapi", "x"))
@@ -139,9 +139,36 @@ if os.getuid() == 0:
     put(root, "amazonapi", "failed_signin.nnnnnnnn.evt", "1")              # root-owned: not the folder's owner
     p = put(root, "amazonapi", "failed_signin.oooooooo.evt", "1")
     os.chown(p, 4242, -1)
-    r = inbox.read(SITES, root, NOW)
+    r = inbox.read(dict(SITES, amazonapi={"uid": 4242, "kinds": None}), root, NOW)
     check("only files owned by the folder's owner count", r["events"] == [("amazonapi", "failed_signin", 1)]
           and r["stats"]["amazonapi"]["refused"] == 1, (r["events"], r["stats"]))
+
+# --- unknown is always taken (Errata): pane_inbox maps an off-list kind to it -------------------------
+root = fresh()
+put(root, "amazonapi", "unknown.pppppppp.evt", "2")
+r = inbox.read(SITES, root, NOW)
+check("kind=unknown is taken even with a kinds list", r["events"] == [("amazonapi", "unknown", 2)]
+      and r["stats"]["amazonapi"]["refused"] == 0, (r["events"], r["stats"]))
+
+# --- the folder must still be what install.sh made (Errata) ----------------------------------------
+root = fresh()
+put(root, "amazonapi", "failed_signin.qqqqqqqq.evt", "1")
+os.chmod(os.path.join(root, "amazonapi"), 0o2775)
+r = inbox.read(SITES, root, NOW)
+check("a folder whose mode drifted from 2770 is refused whole", r["events"] == [] and r["taken"] == []
+      and r["stats"]["amazonapi"]["folder_ok"] == 0, r)
+check("and Pane hears folder_ok=0", "inbox,site=amazonapi waiting=0,refused=0,folder_ok=0" in pane.inbox_lines(r), pane.inbox_lines(r))
+os.chmod(os.path.join(root, "amazonapi"), 0o2770)
+other = dict(SITES, amazonapi={"uid": os.getuid() + 4242, "kinds": None})
+r = inbox.read(other, root, NOW)
+check("a folder owned by another uid than the configured one is refused", r["events"] == [] and r["stats"]["amazonapi"]["folder_ok"] == 0, r)
+check("the same folder, configured right, is read", inbox.read(SITES, root, NOW)["events"] == [("amazonapi", "failed_signin", 1)])
+if os.getuid() == 0:
+    os.chown(os.path.join(root, "amazonapi"), -1, 4242)
+    check("a folder in another group is refused", inbox.read(SITES, root, NOW)["stats"]["amazonapi"]["folder_ok"] == 0)
+    os.chown(os.path.join(root, "amazonapi"), -1, os.getegid())
+    os.chown(root, 4242, -1)
+    check("a root owned by someone other than root or telemetry is refused outright", inbox.read(SITES, root, NOW)["stats"] == {})
 
 # --- settings and the declared kind ----------------------------------------------------------------
 check("TELEMETRY_INBOX parsing", config._inbox("amazonapi:10001:failed_signin+code_reuse, mindboard:10003 ,Bad:1,x:y,a:1:BAD")
