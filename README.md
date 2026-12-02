@@ -211,6 +211,7 @@ telemetry/          the package
   heartbeats.py     status files from occasional jobs -> live heartbeats (HEARTBEATS_DIR)
   postgres.py       this box's Postgres -> db_* readings (TELEMETRY_POSTGRES=1)
   storage.py        read-only filesystems and disk error counts (Linux)
+  inbox.py          site inboxes: heartbeats and security events apps hand over (Linux)
   __main__.py       orchestrator (python -m telemetry)
 install.sh          interactive installer (prompts -> .env, venv, service)
 update.sh           move to the newest signed release tag (deploy key) + deps + restart
@@ -343,6 +344,7 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `cpu,cpu=<name>` | `temp_c load_percent power_w` |
 | `mem` | `used_gb total_gb used_percent` |
 | `disk,disk=<name>` | `temp_c used_percent` |
+| `security_event,site=<folder>,kind=<k>` and `inbox,site=<s>` | `count`; `waiting refused` (site inboxes, OPS-147) |
 | `fs,mount=<path>` | `readonly errors` (Linux host stats; `errors` on ext4 only; see "Storage health") |
 | `blockdev,device=<sdX>` | `io_errors` (Linux SCSI/SATA disks only) |
 | `telemetry` | `up=1 gpus=<n>` (heartbeat every cycle, even with no GPU) |
@@ -414,6 +416,31 @@ Set `HEARTBEATS_DIR` to the folder (Chonky: `C:\scripts\status`). Each `*.json` 
 - `ok` on Pane is 1 only if the file says ok and the age is within the period.
 - Bad files and entries are reported by name and number, never by their text, and skipped.
 - Limits: 64 files of 64 KiB each, and 500 checks in all.
+
+### Site inboxes (Linux, OPS-147)
+
+One Pane token per box, held by telemetry: the sites on a box hold none. Each site gets a folder,
+`/var/lib/telemetry/inbox/<site>/`, and writes its heartbeats and security events there with pane's
+vendored `pane_inbox.py`; telemetry sends them with the box's token every cycle, labelled by the
+folder's name, so a site can never speak as another.
+
+```
+sudo ./install.sh --profile host --pane-url http://100.92.61.42:8427 --inbox amazonapi:10001:failed_signin+code_reuse
+```
+
+- **`--inbox site:uid[:kind+kind]`** (repeat per site) makes the folder: owned by the site's uid with the
+  run user's group, mode 2770, under a root that's the run user's, 0755. Bind-mount only that folder,
+  read-write, into the site's own container. Given kinds are the only security event kinds taken from
+  it. Kept across reruns; `--no-inbox` drops them from `.env` (the folders stay).
+- **What a site may write:** `heartbeat-<component>.json` (one check, `<site>-<component>`, in the
+  heartbeat-file format; its age comes from `last_ok`, so a stopped site goes late and missed) and
+  `<kind>.<id>.evt` (a count, 1 to 1,000,000, never rewritten). Writers rename a dot-prefixed temp file
+  into place. Anything else is refused, counted and left alone.
+- **How it's read:** the folder is opened without following links and each file relative to it; a file
+  counts only if it's a regular file with one link, owned by the folder's owner, under the size cap.
+  Event files are deleted only after Pane has taken the push, and only if they're still the file that
+  was read. At most 500 event files per site a cycle; the rest wait. Each cycle sends
+  `inbox,site=<s> waiting=<n>,refused=<n>`, so Pane sees a backlog.
 
 ### Storage health (Linux, OPS-127)
 

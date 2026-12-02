@@ -235,6 +235,20 @@ def sends_lines(kinds):
     return [f"telemetry_sends,kind={_tag(k)} listed=1" for k in sorted(set(kinds or []))]
 
 
+def inbox_lines(reading):
+    """Lines for inbox.read()'s reading (OPS-147): the sites' heartbeats, their security events
+    (security_event,site=<folder>,kind=<k> count=<n>, as pane_push sent them) and one
+    inbox,site=<s> waiting=<n>,refused=<n> line per site, so Pane sees a backlog."""
+    if not reading:
+        return []
+    lines = heartbeat_lines(reading.get("beats"))
+    for site, kind, n in reading.get("events") or []:
+        lines.append(_line("security_event", [("site", site), ("kind", kind)], [("count", n)]))
+    for site, st in sorted((reading.get("stats") or {}).items()):
+        lines.append(_line("inbox", [("site", site)], [("waiting", st.get("waiting")), ("refused", st.get("refused"))]))
+    return [x for x in lines if x]
+
+
 def heartbeat_lines(checks):
     """Lines for heartbeats.read_all()'s list."""
     lines = []
