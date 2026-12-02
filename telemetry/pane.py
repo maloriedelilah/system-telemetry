@@ -14,6 +14,7 @@ series <measurement>_<field>; the names below are fixed by Pane's fleet dashboar
   mem                            used_gb total_gb used_percent
   disk,disk=<name>               temp_c used_percent
   fs,mount=<path>                readonly errors   (Linux; storage.py, OPS-127)
+  telemetry_version,version=<tag>,ring=<ring>  num   (OPS-144)
   blockdev,device=<sdX>          io_errors         (Linux SCSI/SATA disks only)
   telemetry                      up=1 gpus=<n>    (heartbeat, every cycle)
   heartbeat,check=<name>         ok age_s period_s   (HEARTBEATS_DIR status files)
@@ -172,6 +173,14 @@ def to_lines(gpus, models, host):
 
     add(_line("telemetry", [], [("up", 1), ("gpus", len(gpus))]))
     return lines
+
+
+def version_lines(version, ring, num):
+    """telemetry_version,version=<tag>,ring=<ring> num=<n> (OPS-144): which release this box runs, for
+    Pane's Telemetry page. num compares releases (v1.10.1 is 11001; 0 when unknown)."""
+    line = _line("telemetry_version", [("version", version or "unknown"), ("ring", ring or "main")],
+                 [("num", int(num or 0))])
+    return [line] if line else []
 
 
 def site_lines(results, control):

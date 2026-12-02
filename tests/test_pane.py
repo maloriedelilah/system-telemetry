@@ -526,7 +526,7 @@ def test_run_once_both_ok():
             assert main.run_once() is True
         assert len(p.requests) == 1 and FakeMQTT.published > 0
         out = c.out.getvalue().splitlines()
-        assert out[0] == "Pane: pushed 13 lines for slimridge (204)", out    # Pane first; 6 + 1 fs + 6 telemetry_sends
+        assert out[0] == "Pane: pushed 14 lines for slimridge (204)", out    # Pane first; 6 + 1 fs + 1 version + 6 telemetry_sends
         assert out[1].startswith("Published 1 GPU(s) + host stats for slimridge:"), out
     finally:
         p.stop()
@@ -587,7 +587,7 @@ def test_run_once_mqtt_failing_still_pushes_to_pane():
         with Capture() as c:
             assert main.run_once() is False
         assert len(p.requests) == 1, "Pane must still be pushed when MQTT is down"
-        assert "Pane: pushed 13 lines" in c.out.getvalue()
+        assert "Pane: pushed 14 lines" in c.out.getvalue()
         assert "MQTT connect() raised" in c.err.getvalue()
     finally:
         p.stop()
