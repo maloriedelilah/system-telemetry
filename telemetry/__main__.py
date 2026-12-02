@@ -194,6 +194,7 @@ def run_once():
                                      + pane.heartbeat_lines(beats)
                                      + pane.db_lines(pg)
                                      + pane.storage_lines(store)
+                                     + pane.version_lines(config.VERSION, config.UPDATE_RING, config.VERSION_NUM)
                                      + pane.sends_lines(sending_kinds(folders))))
         except Exception as e:
             config.report("Pane output crashed", "build and push the Pane lines",

@@ -343,6 +343,7 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `cpu,cpu=<name>` | `temp_c load_percent power_w` |
 | `mem` | `used_gb total_gb used_percent` |
 | `disk,disk=<name>` | `temp_c used_percent` |
+| `telemetry_version,version=<tag>,ring=<canary/main/off>` | `num` (the release as one number, v1.10.1 = 11001; `unknown` and 0 without a VERSION file; OPS-144, for Pane's Telemetry page) |
 | `fs,mount=<path>` | `readonly errors` (Linux host stats; `errors` on ext4 only; see "Storage health") |
 | `blockdev,device=<sdX>` | `io_errors` (Linux SCSI/SATA disks only) |
 | `telemetry` | `up=1 gpus=<n>` (heartbeat every cycle, even with no GPU) |

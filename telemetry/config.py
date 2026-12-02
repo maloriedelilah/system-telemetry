@@ -165,6 +165,20 @@ def _version():
 
 VERSION = _version()
 
+
+def version_num(v):
+    """vMAJOR.MINOR.PATCH as one number Pane can compare (v1.10.1 -> 11001); 0 for unknown."""
+    m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", v or "")
+    return int(m.group(1)) * 10000 + int(m.group(2)) * 100 + int(m.group(3)) if m else 0
+
+
+VERSION_NUM = version_num(VERSION)
+
+# How this box takes new releases (OPS-144, for Pane's Telemetry page): autoupdate.sh reads the same
+# setting from .env, with main as its default. Windows has no self-updater, so it updates by hand: off.
+_ring = (os.environ.get("TELEMETRY_UPDATE_RING") or "").strip()
+UPDATE_RING = _ring if _ring in ("canary", "main", "off") else ("main" if sys.platform.startswith("linux") else "off")
+
 # Platform flag: the Linux host collector (psutil/lm-sensors) only runs here.
 IS_LINUX = sys.platform.startswith("linux")
 
