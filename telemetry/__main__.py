@@ -34,6 +34,7 @@ from . import pane
 from . import sites
 from . import heartbeats
 from . import postgres
+from . import storage
 
 dbg = config.dbg
 
@@ -75,6 +76,8 @@ def sending_kinds(folders):
         kinds.append("gpu")
     if config.TELEMETRY_LHM or (config.TELEMETRY_HOST and config.IS_LINUX):
         kinds += ["cpu", "mem", "disk"]
+    if config.TELEMETRY_HOST and config.IS_LINUX:
+        kinds.append("fs")    # not blockdev: NVMe-only boxes rightly send none (OPS-127)
     if config.TELEMETRY_SITES and not config.LOOP_INTERVAL:
         kinds.append("site")
     if folders:   # HEARTBEATS_DIR when set (even if missing: then it's a gap), the updater's folder if it exists
@@ -132,6 +135,17 @@ def run_once():
                           "one entry per check", f"{type(e).__name__}: {e}",
                           "this is a bug in telemetry/heartbeats.py; host and GPU data still go out")
 
+    # Read-only filesystems and disk errors go to Pane only (OPS-127). Fenced off: a bug here must not
+    # cost the host data. storage.read() reads /proc and /sys only, so a hung disk can't hang it.
+    store = None
+    if config.TELEMETRY_HOST and config.IS_LINUX:
+        try:
+            store = storage.read()
+        except Exception as e:
+            config.report("Storage reading crashed", "read /proc/self/mounts and /sys", "one reading",
+                          f"{type(e).__name__}: {e}",
+                          "this is a bug in telemetry/storage.py; host and GPU data still go out")
+
     # This box's Postgres goes to Pane only. Fenced off like the rest: a bug here must not cost the host
     # data. A Postgres that's down still gives a reading (up=0), so it shows as down on Pane, not quiet.
     pg = None
@@ -179,6 +193,7 @@ def run_once():
                                      + pane.site_lines(site_results, site_control)
                                      + pane.heartbeat_lines(beats)
                                      + pane.db_lines(pg)
+                                     + pane.storage_lines(store)
                                      + pane.sends_lines(sending_kinds(folders))))
         except Exception as e:
             config.report("Pane output crashed", "build and push the Pane lines",

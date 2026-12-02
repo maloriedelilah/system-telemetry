@@ -13,12 +13,14 @@ series <measurement>_<field>; the names below are fixed by Pane's fleet dashboar
   cpu,cpu=<name>                 temp_c load_percent power_w
   mem                            used_gb total_gb used_percent
   disk,disk=<name>               temp_c used_percent
+  fs,mount=<path>                readonly errors   (Linux; storage.py, OPS-127)
+  blockdev,device=<sdX>          io_errors         (Linux SCSI/SATA disks only)
   telemetry                      up=1 gpus=<n>    (heartbeat, every cycle)
   heartbeat,check=<name>         ok age_s period_s   (HEARTBEATS_DIR status files)
   telemetry_sends,kind=<kind>    listed=1         (one per kind this box is set up to send, every cycle)
 
 telemetry_sends tells Pane which kinds of reading this box is set up to send: gpu, cpu, mem,
-disk, site, heartbeat and telemetry, the first word of each series name. It follows the
+disk, fs, site, heartbeat, db and telemetry, the first word of each series name. It follows the
 configuration, never what was detected this cycle, so a card or disk that drops out still shows as
 a gap on Pane, while a kind that was switched off (TELEMETRY_SITES=0, say) stops counting as one
 at the next push (OPS-118).
@@ -211,6 +213,19 @@ def db_lines(reading):
     for s in reading.get("slots") or []:
         lines.append(_line("db_slot", [("cluster", c), ("slot", s.get("slot"))],
                            [("active", s.get("active")), ("retained_bytes", s.get("retained_bytes"))]))
+    return [x for x in lines if x]
+
+
+def storage_lines(reading):
+    """Lines for storage.read()'s reading: fs_<field>{mount} and blockdev_io_errors{device}."""
+    if not reading:
+        return []
+    lines = []
+    for m in reading.get("mounts") or []:
+        lines.append(_line("fs", [("mount", m.get("mount"))],
+                           [("readonly", m.get("readonly")), ("errors", m.get("errors"))]))
+    for d in reading.get("devices") or []:
+        lines.append(_line("blockdev", [("device", d.get("device"))], [("io_errors", d.get("io_errors"))]))
     return [x for x in lines if x]
 
 

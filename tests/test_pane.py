@@ -511,6 +511,7 @@ def patch_cycle(mqtt_host="broker.test", refuse=False):
     main.nvidia.read_gpus = lambda: [dict(g) for g in LINUX_GPUS]
     main.nvidia.read_models = lambda gpus: dict(LINUX_MODELS)
     main.linux_host.read_host = lambda: LINUX_HOST
+    main.storage.read = lambda: {"mounts": [{"mount": "/", "readonly": 0, "errors": 0}], "devices": []}
     config.TELEMETRY_NVIDIA, config.TELEMETRY_LHM = True, False
     config.TELEMETRY_HOST, config.IS_LINUX = True, True
     config.MQTT_HOST, config.MQTT_PORT, config.MQTT_USER = mqtt_host, 1883, ""
@@ -525,7 +526,7 @@ def test_run_once_both_ok():
             assert main.run_once() is True
         assert len(p.requests) == 1 and FakeMQTT.published > 0
         out = c.out.getvalue().splitlines()
-        assert out[0] == "Pane: pushed 11 lines for slimridge (204)", out    # Pane first; 6 + 5 telemetry_sends
+        assert out[0] == "Pane: pushed 13 lines for slimridge (204)", out    # Pane first; 6 + 1 fs + 6 telemetry_sends
         assert out[1].startswith("Published 1 GPU(s) + host stats for slimridge:"), out
     finally:
         p.stop()
@@ -547,7 +548,7 @@ def test_sending_kinds_follow_the_configuration():
              config.TELEMETRY_SITES, config.LOOP_INTERVAL) = nv, lhm, host, linux, sites, loop
             return main.sending_kinds(folders)
         # A Linux GPU box with host stats and a heartbeat folder.
-        assert kinds(True, False, True, True, False, "", ["/hb"]) == ["telemetry", "gpu", "cpu", "mem", "disk", "heartbeat"]
+        assert kinds(True, False, True, True, False, "", ["/hb"]) == ["telemetry", "gpu", "cpu", "mem", "disk", "fs", "heartbeat"]
         # Windows with LHM: GPUs and host stats come from LHM.
         assert kinds(False, True, False, False, False, "60", []) == ["telemetry", "gpu", "cpu", "mem", "disk"]
         # Sites are listed only when they would really be probed (never in loop mode).
@@ -571,7 +572,7 @@ def test_run_once_lists_kinds_from_config_not_from_what_was_read():
         body = p.requests[-1]["body"].splitlines()
         sends = [ln for ln in body if ln.startswith("telemetry_sends,")]
         assert sends == ["telemetry_sends,kind=cpu listed=1", "telemetry_sends,kind=disk listed=1",
-                         "telemetry_sends,kind=gpu listed=1", "telemetry_sends,kind=mem listed=1",
+                         "telemetry_sends,kind=fs listed=1", "telemetry_sends,kind=gpu listed=1", "telemetry_sends,kind=mem listed=1",
                          "telemetry_sends,kind=telemetry listed=1"], sends
         assert not any(ln.startswith("gpu,") for ln in body), body   # no GPU readings, but gpu still listed
     finally:
@@ -586,7 +587,7 @@ def test_run_once_mqtt_failing_still_pushes_to_pane():
         with Capture() as c:
             assert main.run_once() is False
         assert len(p.requests) == 1, "Pane must still be pushed when MQTT is down"
-        assert "Pane: pushed 11 lines" in c.out.getvalue()
+        assert "Pane: pushed 13 lines" in c.out.getvalue()
         assert "MQTT connect() raised" in c.err.getvalue()
     finally:
         p.stop()

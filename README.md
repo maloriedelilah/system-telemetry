@@ -209,6 +209,8 @@ telemetry/          the package
   pane.py           Influx line protocol + push to Pane
   sites.py          public-site health probes (pane only)
   heartbeats.py     status files from occasional jobs -> live heartbeats (HEARTBEATS_DIR)
+  postgres.py       this box's Postgres -> db_* readings (TELEMETRY_POSTGRES=1)
+  storage.py        read-only filesystems and disk error counts (Linux)
   __main__.py       orchestrator (python -m telemetry)
 install.sh          interactive installer (prompts -> .env, venv, service)
 update.sh           move to the newest signed release tag (deploy key) + deps + restart
@@ -341,6 +343,8 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `cpu,cpu=<name>` | `temp_c load_percent power_w` |
 | `mem` | `used_gb total_gb used_percent` |
 | `disk,disk=<name>` | `temp_c used_percent` |
+| `fs,mount=<path>` | `readonly errors` (Linux host stats; `errors` on ext4 only; see "Storage health") |
+| `blockdev,device=<sdX>` | `io_errors` (Linux SCSI/SATA disks only) |
 | `telemetry` | `up=1 gpus=<n>` (heartbeat every cycle, even with no GPU) |
 | `site,site=<label>,check=<health\|up>` | `up reachable code latency_ms db_ok cert_days` (TELEMETRY_SITES=1; `site_up` is what Pane's Sites page reads) |
 | `site_probe` | `sites healthy control_ok` (TELEMETRY_SITES=1) |
@@ -350,8 +354,8 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `telemetry_sends,kind=<kind>` | `listed=1`, one per kind of reading this box is set up to send |
 
 `telemetry_sends` lists the kinds of reading this box is set up to send: `telemetry` always, `gpu`
-with the nvidia or LHM reader on, `cpu`, `mem` and `disk` with host stats on, `site` with site
-probes on, and `heartbeat` when `HEARTBEATS_DIR` is set (even if that folder is missing, which then
+with the nvidia or LHM reader on, `cpu`, `mem` and `disk` with host stats on, `fs` with host
+stats on Linux, `db` with Postgres readings on, `site` with site probes on, and `heartbeat` when `HEARTBEATS_DIR` is set (even if that folder is missing, which then
 shows as a gap) or the self-updater's folder exists. A kind is the first word of a series
 name. The list comes from the configuration, never from what was read in that cycle, so a card or
 disk that drops out still shows as a gap on Pane. A kind that is switched off stops counting as a
@@ -410,6 +414,24 @@ Set `HEARTBEATS_DIR` to the folder (Chonky: `C:\scripts\status`). Each `*.json` 
 - `ok` on Pane is 1 only if the file says ok and the age is within the period.
 - Bad files and entries are reported by name and number, never by their text, and skipped.
 - Limits: 64 files of 64 KiB each, and 500 checks in all.
+
+### Storage health (Linux, OPS-127)
+
+On Nov 27 dbserver-2's SSD hung, root went read-only, and Postgres went down, yet this agent ran on
+from memory and sent normal-looking readings the whole time. So every Linux box with host stats now
+also sends, from `/proc` and `/sys` only (nothing touches the disks, so a hung disk can't hang it):
+
+- **`fs_readonly{mount}`**, 1 when a real filesystem is mounted read-only. "Real" means on a block
+  device or ZFS. Loop devices, snaps' squashfs, ISO images, tmpfs, overlay and network mounts are
+  skipped. The mount table is init's (`/proc/1/mounts`), so a service's own sandboxed view never
+  counts.
+- **`fs_errors{mount}`**, ext4's own error count for that filesystem (`/sys/fs/ext4/<dev>/errors_count`,
+  kept in the superblock across reboots). Not sent for other filesystems.
+- **`blockdev_io_errors{device}`**, the failed-command count of each SCSI/SATA disk since boot
+  (`/sys/block/<dev>/device/ioerr_cnt`). NVMe disks have no such counter, so they send none.
+
+Pane treats a read-only mount as a failure, and any rise in either count as one too. No setup:
+these come with the release.
 
 ### Postgres (dbserver and dbserver-2)
 
