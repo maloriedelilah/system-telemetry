@@ -53,8 +53,8 @@ HOST = {"ram": {"pct": 41.5}, "cpus": [{"load_pct": 10}, {"load_pct": 30}]}
 PRIMARY = {"in_recovery": False, "connections": 12, "connections_max": 200, "xacts": 1000,
            "data_directory": TMP, "receiver": None, "standby_lag_s": None,
            "replicas": [{"state": "streaming", "replay_lag_s": 0.4}, {"state": "catchup", "replay_lag_s": 30}],
-           "slots": [{"name": "dbserver_2", "active": True, "retained": 16777216},
-                     {"name": "old slot,x", "active": False, "retained": 9.3e9}]}
+           "slots": [{"name": "dbserver_2", "active": True, "retained": 16777216, "wal_status": "reserved"},
+                     {"name": "old slot,x", "active": False, "retained": 9.3e9, "wal_status": "lost"}]}
 
 print("== the primary")
 answer(PRIMARY)
@@ -88,8 +88,14 @@ check("a stats reset in the window gives no rate, not a negative one", r["fields
 answer(PRIMARY, later=1000)
 lines = pane.db_lines(postgres.read(HOST))
 check("one db line", lines[0].startswith("db,cluster=dbserver up=1,in_recovery=0,connections=12,connections_max=200,"), lines[0])
-check("the slot lines, tag-escaped", lines[1] == "db_slot,cluster=dbserver,slot=dbserver_2 active=1,retained_bytes=16777216"
-      and lines[2] == "db_slot,cluster=dbserver,slot=old\\ slot\\,x active=0,retained_bytes=9300000000", lines[1:])
+check("the slot lines, tag-escaped, with wal_status", lines[1] == "db_slot,cluster=dbserver,slot=dbserver_2 active=1,retained_bytes=16777216,wal_status=0"
+      and lines[2] == "db_slot,cluster=dbserver,slot=old\\ slot\\,x active=0,retained_bytes=9300000000,wal_status=3", lines[1:])
+for word, n in (("reserved", 0), ("extended", 1), ("unreserved", 2), ("lost", 3), ("someday", None), (None, None)):
+    answer(dict(PRIMARY, slots=[{"name": "s", "active": True, "retained": 1, "wal_status": word}]), later=1000)
+    got = postgres.read(HOST)["slots"][0].get("wal_status")
+    check("wal_status %r reads %r" % (word, n), got == n, got)
+answer(dict(PRIMARY, slots=[{"name": "s", "active": True, "retained": 1, "wal_status": "someday"}]), later=1000)
+check("an unknown wal_status leaves the field out", "wal_status" not in pane.db_lines(postgres.read(HOST))[1])
 
 print("== a standby")
 answer({"in_recovery": True, "connections": 3, "connections_max": 200, "xacts": 5, "data_directory": TMP,

@@ -212,7 +212,8 @@ def db_lines(reading):
     lines = [_line("db", [("cluster", c)], [(k, f.get(k)) for k in order])]
     for s in reading.get("slots") or []:
         lines.append(_line("db_slot", [("cluster", c), ("slot", s.get("slot"))],
-                           [("active", s.get("active")), ("retained_bytes", s.get("retained_bytes"))]))
+                           [("active", s.get("active")), ("retained_bytes", s.get("retained_bytes")),
+                            ("wal_status", s.get("wal_status"))]))
     return [x for x in lines if x]
 
 
