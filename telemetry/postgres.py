@@ -14,7 +14,10 @@ What it reads, once a cycle (one query, answered as one JSON object):
   disk_used_percent  of the filesystem holding the data directory
   data_readonly      1 if that filesystem is mounted read-only (dbserver-2's failure, Nov 27)
   mem_used_percent, cpu_percent   the host's, since these boxes run Postgres and little else
-And per replication slot, on the primary: active (1/0) and retained_bytes (WAL it is holding back).
+And per replication slot, on the primary: active (1/0), retained_bytes (WAL it is holding back) and
+wal_status (OPS-143): 0 reserved, 1 extended, 2 unreserved (past max_slot_wal_keep_size, WAL about to be
+removed), 3 lost (removed: that standby can't catch up and needs a rebuild). Left out when Postgres gives
+none or a value this code doesn't know.
 
 Pane's names: db_<field>{cluster=...} and db_slot_<field>{cluster=..., slot=...}. The cluster label is
 TELEMETRY_PG_CLUSTER, or this box's hostname.
@@ -32,6 +35,7 @@ from . import config
 
 PSQL_TIMEOUT_S = 8
 RATE_WINDOW_S = 2       # the transaction count is read twice this far apart, in the one psql run
+WAL_STATUS = {"reserved": 0, "extended": 1, "unreserved": 2, "lost": 3}
 SLOT_LIMIT = 20         # more slots than this is a misconfiguration; don't let it blow up Pane's series
 
 # One statement, one JSON object. Every branch that would fail on the wrong role (pg_current_wal_lsn() on
@@ -51,7 +55,7 @@ select json_build_object(
       'state', state, 'replay_lag_s', extract(epoch from replay_lag))), '[]'::json)
       from pg_stat_replication),
   'slots', case when pg_is_in_recovery() then '[]'::json else (select coalesce(json_agg(json_build_object(
-      'name', slot_name, 'active', active,
+      'name', slot_name, 'active', active, 'wal_status', wal_status,
       'retained', case when restart_lsn is null then null
                        else pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) end)
       order by slot_name), '[]'::json) from pg_replication_slots) end
@@ -144,7 +148,8 @@ def read(host=None):
             for s in (obj.get("slots") if isinstance(obj.get("slots"), list) else [])[:SLOT_LIMIT]:
                 if isinstance(s, dict) and isinstance(s.get("name"), str):
                     slots.append({"slot": s["name"][:63], "active": 1 if s.get("active") else 0,
-                                  "retained_bytes": _num(s.get("retained"))})
+                                  "retained_bytes": _num(s.get("retained")),
+                                  "wal_status": WAL_STATUS.get(s.get("wal_status"))})
     fields["disk_used_percent"], fields["data_readonly"] = _disk(data_dir)
     host = host or {}
     fields["mem_used_percent"] = _num((host.get("ram") or {}).get("pct"))

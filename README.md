@@ -350,7 +350,7 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `site_probe` | `sites healthy control_ok` (TELEMETRY_SITES=1) |
 | `heartbeat,check=<name>` | `ok age_s period_s` (HEARTBEATS_DIR status files) |
 | `db,cluster=<name>` | `up in_recovery connections connections_max queries_per_s replication_lag_s streaming replicas_streaming disk_used_percent data_readonly mem_used_percent cpu_percent` (TELEMETRY_POSTGRES=1; Pane's Databases page) |
-| `db_slot,cluster=<name>,slot=<slot>` | `active retained_bytes` (TELEMETRY_POSTGRES=1, the primary's replication slots) |
+| `db_slot,cluster=<name>,slot=<slot>` | `active retained_bytes wal_status` (TELEMETRY_POSTGRES=1, the primary's replication slots; `wal_status` 0 reserved, 1 extended, 2 unreserved, 3 lost) |
 | `telemetry_sends,kind=<kind>` | `listed=1`, one per kind of reading this box is set up to send |
 
 `telemetry_sends` lists the kinds of reading this box is set up to send: `telemetry` always, `gpu`
