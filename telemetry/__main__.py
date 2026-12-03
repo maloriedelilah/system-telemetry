@@ -154,7 +154,7 @@ def run_once():
     store = None
     if config.TELEMETRY_HOST and config.IS_LINUX:
         try:
-            store = storage.read()
+            store = storage.read(blockdev=config.BLOCKDEV)
         except Exception as e:
             config.report("Storage reading crashed", "read /proc/self/mounts and /sys", "one reading",
                           f"{type(e).__name__}: {e}",
@@ -313,6 +313,10 @@ def publish_mqtt(gpus, models, host):
 def main():
     # The self-updater's health check reads this line to confirm the new release is the one running.
     print(f"telemetry {config.VERSION}", flush=True)
+    if config.BLOCKDEV_SET_BADLY:
+        config.report("Unknown TELEMETRY_BLOCKDEV", "read TELEMETRY_BLOCKDEV from .env", "auto, all or none",
+                      repr(os.environ.get("TELEMETRY_BLOCKDEV", "")[:40]),
+                      "using auto (virtual disks skipped); fix the line in .env")
     # --once: one cycle and exit, whatever LOOP_INTERVAL says. The self-updater's Windows health
     # check uses it; an empty environment variable may not survive Git Bash starting a Windows
     # program, so it can't rely on blanking LOOP_INTERVAL (Errata, OPS-80).

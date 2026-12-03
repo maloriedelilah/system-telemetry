@@ -109,6 +109,56 @@ d = storage.devices(SYS)
 check("SCSI/SATA counters read as hex", d == [{"device": "sda", "io_errors": 26}, {"device": "sdb", "io_errors": 0}], d)
 check("no /sys/block gives no disks", storage.devices(os.path.join(TMP, "nosys")) == [])
 
+# Virtual disks (OPS-152): a Linode's sda says QEMU / QEMU HARDDISK, WSL's say Msft / Virtual Disk.
+VSYS = os.path.join(TMP, "vsys")
+for name, vendor, model, n in (("sda", "QEMU    ", "QEMU HARDDISK   ", "0x231"), ("sdb", "Msft    ", "Virtual Disk    ", "0x2"),
+                               ("sdc", "ATA     ", "VBOX HARDDISK   ", "0x3"), ("sdd", "ATA     ", "Samsung SSD 870 ", "0x4"),
+                               ("sde", "VMware, ", "VMware Virtual S", "0x5")):
+    write(os.path.join(VSYS, "block/%s/device/ioerr_cnt" % name), n + "\n")
+    write(os.path.join(VSYS, "block/%s/device/vendor" % name), vendor + "\n")
+    write(os.path.join(VSYS, "block/%s/device/model" % name), model + "\n")
+d = storage.devices(VSYS)
+check("virtual disks (QEMU, Msft, VirtualBox, VMware) send no count; a real disk does",
+      d == [{"device": "sdd", "io_errors": 4}], d)
+d = storage.devices(VSYS, "all")
+check("TELEMETRY_BLOCKDEV=all keeps the virtual disks", [x["device"] for x in d] == ["sda", "sdb", "sdc", "sdd", "sde"], d)
+check("TELEMETRY_BLOCKDEV=none sends no disk", storage.devices(VSYS, "none") == [])
+check("read() passes the mode on", storage.read([os.path.join(TMP, "nope")], VSYS, resolve, blockdev="none")["devices"] == [])
+check("a disk with no vendor or model file is a real one (the earlier fakes)", storage.is_virtual(SYS, "sda") is False)
+
+# WSL (silverpancake, Dec 3): its own system images are mounted read-only from real /dev disks.
+WSLT = write(os.path.join(TMP, "mounts-wsl"), "\n".join([
+    "/dev/sdc / ext4 rw,relatime,discard,errors=remount-ro,data=ordered 0 0",
+    "/dev/sdb /usr/src/linux-headers-6.18.58.1-microsoft-standard-WSL2 ext4 ro,relatime 0 0",
+    "/dev/loop0 /mnt/wsl/docker-desktop/cli-tools iso9660 ro,relatime,nojoliet 0 0",
+    "drivers /usr/lib/wsl/drivers 9p ro,nosuid,nodev,noatime,aname=drivers 0 0",
+    "/dev/sdd /mnt/wslg/distro ext4 ro,relatime,discard,errors=remount-ro,data=ordered 0 0",
+    "/dev/sdf /usr/lib/modules/6.18.58.1-microsoft-standard-WSL2 ext4 ro,relatime 0 0",
+    "rootfs /init rootfs ro,size=15801944k,nr_inodes=3950486 0 0",
+    "none /tmp/.X11-unix tmpfs ro,relatime 0 0",
+    "/dev/sde /srv/data ext4 ro,relatime 0 0",
+]) + "\n")
+m = storage.mounts(WSLT, SYS, resolve, wsl=True)
+check("under WSL its system images are skipped, and a real read-only disk still reads 1",
+      [(x["mount"], x["readonly"]) for x in m] == [("/", 0), ("/srv/data", 1)], m)
+m = storage.mounts(WSLT, SYS, resolve, wsl=False)
+check("off WSL the same paths are ordinary filesystems (the skip is WSL-only)",
+      "/mnt/wslg/distro" in [x["mount"] for x in m], m)
+PROC = os.path.join(TMP, "proc")
+write(os.path.join(PROC, "sys/kernel/osrelease"), "6.18.58.1-microsoft-standard-WSL2\n")
+check("WSL is found from the kernel release", storage.is_wsl(PROC) is True)
+write(os.path.join(PROC + "2", "sys/kernel/osrelease"), "6.8.0-88-generic\n")
+check("an ordinary kernel isn't WSL", storage.is_wsl(PROC + "2") is False and storage.is_wsl(os.path.join(TMP, "noproc")) is False)
+
+# TELEMETRY_BLOCKDEV in config: auto unless all or none.
+for raw, want, bad in (("", "auto", False), ("ALL", "all", False), (" none ", "none", False), ("sometimes", "auto", True)):
+    os.environ["TELEMETRY_BLOCKDEV"] = raw
+    importlib.reload(config)
+    check("TELEMETRY_BLOCKDEV=%r reads as %s" % (raw, want), (config.BLOCKDEV, config.BLOCKDEV_SET_BADLY) == (want, bad),
+          (config.BLOCKDEV, config.BLOCKDEV_SET_BADLY))
+os.environ.pop("TELEMETRY_BLOCKDEV", None)
+importlib.reload(config)
+
 r = storage.read([os.path.join(TMP, "nope")], os.path.join(TMP, "nosys"), resolve)
 check("read() on a bare box gives empty lists", r == {"mounts": [], "devices": []}, r)
 
