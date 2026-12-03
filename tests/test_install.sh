@@ -24,7 +24,8 @@ export TELEMETRY_SKIP_SERVICE=1
 # The updater pieces land outside the box (OPS-75); point them at the test's own folders.
 mkdir -p "$work/units" "$work/sbin" "$work/etc"
 export TELEMETRY_UNIT_DIR="$work/units" TELEMETRY_SBIN="$work/sbin" \
-       TELEMETRY_ALLOWED_SIGNERS="$work/etc/allowed_signers" TELEMETRY_UPDATER_HEARTBEAT_DIR="$work/varlib/telemetry/heartbeat"   # parent missing on purpose (OPS-109)
+       TELEMETRY_ALLOWED_SIGNERS="$work/etc/allowed_signers" TELEMETRY_UPDATER_HEARTBEAT_DIR="$work/varlib/telemetry/heartbeat" \
+       TELEMETRY_INBOX_ROOT="$work/inbox"   # parent missing on purpose (OPS-109)
 URL="http://100.92.61.42:8427"
 TOKEN="pw_$(head -c 30 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
 run() { bash "$box/install.sh" "$@" >"$out" 2>&1; }
@@ -98,6 +99,28 @@ run --profile host --pane-url "$URL" --run-user "$USER_T" || fail "rerun without
 check "a rerun without --postgres keeps it on" envis 'TELEMETRY_POSTGRES=1'
 run --profile host --pane-url "$URL" --run-user "$USER_T" --no-postgres || fail "--no-postgres failed" "$(tail -n 6 "$out")"
 check "--no-postgres: TELEMETRY_POSTGRES=0" envis 'TELEMETRY_POSTGRES=0'
+
+echo "== --inbox makes each site's folder; a rerun keeps them; --no-inbox drops them from .env (OPS-147)"
+run --profile host --pane-url "$URL" --run-user "$USER_T" --inbox amazonapi:10001:failed_signin+code_reuse --inbox mindboard:10003 \
+    || fail "--inbox failed" "$(tail -n 6 "$out")"
+check "--inbox: TELEMETRY_INBOX lists both" envis 'TELEMETRY_INBOX=amazonapi:10001:failed_signin+code_reuse,mindboard:10003'
+check "--inbox: the root is the run user's, 0755" test "$(stat -c '%U %a' "$work/inbox")" = "$USER_T 755"
+check "--inbox: amazonapi's folder is 10001 with the run user's group, 2770" \
+    test "$(stat -c '%u %G %a' "$work/inbox/amazonapi")" = "10001 $(id -gn "$USER_T") 2770"
+check "--inbox: mindboard's folder too" test "$(stat -c '%u %a' "$work/inbox/mindboard")" = "10003 2770"
+check "--inbox: it says to bind-mount it" has 'Bind-mount it read-write into amazonapi'
+chmod 0777 "$work/inbox/mindboard"
+run --profile host --pane-url "$URL" --run-user "$USER_T" || fail "rerun without --inbox failed" "$(tail -n 6 "$out")"
+check "a rerun without --inbox keeps them" envis 'TELEMETRY_INBOX=amazonapi:10001:failed_signin+code_reuse,mindboard:10003'
+check "a rerun puts a drifted folder back to 2770" test "$(stat -c '%a' "$work/inbox/mindboard")" = 2770
+rm -rf "$work/inbox/mindboard"; ln -s /etc "$work/inbox/mindboard"
+run --profile host --pane-url "$URL" --run-user "$USER_T" || true
+check "a site folder that's a link is refused and left alone" has "a site's inbox isn't a plain directory"
+check "/etc wasn't re-owned through the link" test "$(stat -c '%u %a' /etc)" = "0 755"
+rm -f "$work/inbox/mindboard"
+run --profile host --pane-url "$URL" --run-user "$USER_T" --no-inbox || fail "--no-inbox failed" "$(tail -n 6 "$out")"
+check "--no-inbox: TELEMETRY_INBOX is empty" envis 'TELEMETRY_INBOX='
+check "--no-inbox leaves the folders" test -d "$work/inbox/amazonapi"
 run --profile host --pane-url "$URL" --run-user "$USER_T" --no-sites || fail "--no-sites failed" "$(tail -n 6 "$out")"
 check "--no-sites: TELEMETRY_SITES=0" envis 'TELEMETRY_SITES=0'
 run --profile host --pane-url "$URL" --run-user "$USER_T" || fail "rerun after --no-sites failed" "$(tail -n 6 "$out")"
@@ -233,6 +256,11 @@ expect_refused "an unknown option" '!!! unknown argument' '' -- --profile host -
 expect_refused "--sites without fleet mode" '!!! --sites/--no-sites are for fleet mode' '' -- --sites
 expect_refused "--no-sites without fleet mode" '!!! --sites/--no-sites are for fleet mode' '' -- --no-sites
 expect_refused "--postgres without fleet mode" '!!! --postgres/--no-postgres are for fleet mode' '' -- --postgres
+expect_refused "--inbox without fleet mode" '!!! --inbox/--no-inbox are for fleet mode' '' -- --inbox amazonapi:10001
+expect_refused "an inbox for uid 0" '!!! bad --inbox' '' -- --profile host --pane-url "$URL" --inbox amazonapi:0
+expect_refused "an inbox with a path in its name" '!!! bad --inbox' '' -- --profile host --pane-url "$URL" --inbox '../etc:10001'
+expect_refused "an inbox with a bad kind" '!!! bad --inbox' '' -- --profile host --pane-url "$URL" --inbox 'amazonapi:10001:Bad-Kind'
+expect_refused "the same site twice" '!!! a site has two inboxes' '' -- --profile host --pane-url "$URL" --inbox amazonapi:10001 --inbox amazonapi:10002
 check "a refused token is never echoed" bash -c '! grep -q "pw_abc" "$1"' _ "$out"
 
 echo

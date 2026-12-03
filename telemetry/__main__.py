@@ -35,6 +35,7 @@ from . import sites
 from . import heartbeats
 from . import postgres
 from . import storage
+from . import inbox
 
 dbg = config.dbg
 
@@ -78,6 +79,8 @@ def sending_kinds(folders):
         kinds += ["cpu", "mem", "disk"]
     if config.TELEMETRY_HOST and config.IS_LINUX:
         kinds.append("fs")    # not blockdev: NVMe-only boxes rightly send none (OPS-127)
+    if config.INBOX:
+        kinds.append("inbox")  # one inbox line per site, every cycle (OPS-147)
     if config.TELEMETRY_SITES and not config.LOOP_INTERVAL:
         kinds.append("site")
     if folders:   # HEARTBEATS_DIR when set (even if missing: then it's a gap), the updater's folder if it exists
@@ -135,6 +138,17 @@ def run_once():
                           "one entry per check", f"{type(e).__name__}: {e}",
                           "this is a bug in telemetry/heartbeats.py; host and GPU data still go out")
 
+    # Site inboxes (OPS-147): what apps on this box handed over, sent with this box's token. Fenced off
+    # like the rest. The event files are deleted only once Pane has taken the push (inbox.commit below).
+    box = None
+    if config.INBOX:
+        try:
+            box = inbox.read()
+        except Exception as e:
+            config.report("Site inboxes crashed", f"read {config.INBOX_ROOT}", "heartbeats and events",
+                          f"{type(e).__name__}: {e}",
+                          "this is a bug in telemetry/inbox.py; host and GPU data still go out")
+
     # Read-only filesystems and disk errors go to Pane only (OPS-127). Fenced off: a bug here must not
     # cost the host data. storage.read() reads /proc and /sys only, so a hung disk can't hang it.
     store = None
@@ -189,13 +203,17 @@ def run_once():
     results = []
     if config.PANE_URL:
         try:
-            results.append(pane.push(pane.to_lines(gpus, models, host)
-                                     + pane.site_lines(site_results, site_control)
-                                     + pane.heartbeat_lines(beats)
-                                     + pane.db_lines(pg)
-                                     + pane.storage_lines(store)
-                                     + pane.version_lines(config.VERSION, config.UPDATE_RING, config.VERSION_NUM)
-                                     + pane.sends_lines(sending_kinds(folders))))
+            pushed = pane.push(pane.to_lines(gpus, models, host)
+                               + pane.site_lines(site_results, site_control)
+                               + pane.heartbeat_lines(beats)
+                               + pane.inbox_lines(box)
+                               + pane.db_lines(pg)
+                               + pane.storage_lines(store)
+                               + pane.version_lines(config.VERSION, config.UPDATE_RING, config.VERSION_NUM)
+                               + pane.sends_lines(sending_kinds(folders)))
+            results.append(pushed)
+            if pushed and box and box["taken"]:
+                inbox.commit(box["taken"])
         except Exception as e:
             config.report("Pane output crashed", "build and push the Pane lines",
                           "a push attempt", f"{type(e).__name__}: {e}",
