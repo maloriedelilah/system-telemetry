@@ -11,6 +11,10 @@ and nothing said what was wrong. These readings are what was missing:
   blockdev,device=<sdX>  io_errors=<n>
       the SCSI/SATA layer's failed-command count (/sys/block/<dev>/device/ioerr_cnt, since boot),
       sent only for disks that have one. NVMe has no such file, so NVMe disks send none.
+      Virtual disks (QEMU on a Linode or KVM, Msft on Hyper-V and WSL, VMware, VirtualBox, Google) send
+      none either: smartd's routine polling fails against them, so the count climbs with nothing wrong,
+      and a virtual disk's real failures belong to the host (OPS-152). TELEMETRY_BLOCKDEV=all sends
+      them anyway, and none sends no disk at all; the default, auto, decides from the vendor and model.
 
 The mount table is init's (/proc/1/mounts), falling back to this process's own: a service run with
 systemd's ProtectSystem or ReadOnlyPaths sees its own private, partly read-only view, and that must
@@ -21,7 +25,9 @@ themselves, so a hung disk can't hang the reading: the mount table says "ro" as 
 remounts read-only, and the counters are kernel memory.
 
 Skipped: loop devices and read-only-by-design filesystems (squashfs snaps, ISO images, erofs), and
-everything not on a block device (tmpfs, proc, overlay, network mounts). At most MAX_MOUNTS
+everything not on a block device (tmpfs, proc, overlay, network mounts). Under WSL, its own system
+images too (the kernel headers and modules, /mnt/wsl*, /usr/lib/wsl), which it mounts read-only from
+real /dev disks (OPS-152). At most MAX_MOUNTS
 filesystems and MAX_DEVICES disks, so an odd box can't flood Pane.
 
 read() never raises: it returns {"mounts": [...], "devices": [...]} with whatever it could read.
@@ -40,11 +46,38 @@ MAX_DEVICES = 32
 _ALWAYS_RO = {"squashfs", "iso9660", "udf", "erofs", "cramfs"}
 # Block devices that aren't disks: their errors and read-only state belong to whatever is under them.
 _NOT_DISKS = re.compile(r"^(loop|ram|zram|dm-|md|sr|fd|nbd)")
+# Virtual disks, by /sys/block/<dev>/device/vendor or model (OPS-152). Linode: "QEMU" / "QEMU HARDDISK".
+_VIRTUAL_VENDORS = ("QEMU", "Msft", "VMware", "Google")
+_VIRTUAL_MODELS = ("QEMU", "VBOX", "Virtual Disk", "VMware Virtual")
+# WSL's own read-only system images, mounted from real /dev disks (silverpancake, Dec 3).
+_WSL_SYSTEM = re.compile(r"^/(mnt/wslg?(/|$)|usr/lib/wsl(/|$)|usr/lib/modules/[^/]*microsoft|usr/src/linux-headers-[^/]*microsoft)",
+                         re.IGNORECASE)
+BLOCKDEV_MODES = ("auto", "all", "none")
 
 
 def _unescape(s):
     """/proc/mounts writes space, tab, newline and backslash in paths as \\ooo octal."""
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def _read_text(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def is_wsl(proc_root="/proc"):
+    """True under Windows' WSL, whose kernel release says so ("6.18.58.1-microsoft-standard-WSL2")."""
+    return "microsoft" in _read_text(os.path.join(proc_root, "sys", "kernel", "osrelease")).lower()
+
+
+def is_virtual(sys_root, name):
+    """True for a disk whose vendor or model names a hypervisor's virtual disk."""
+    dev = os.path.join(sys_root, "block", name, "device")
+    vendor, model = _read_text(os.path.join(dev, "vendor")), _read_text(os.path.join(dev, "model"))
+    return vendor.startswith(_VIRTUAL_VENDORS) or model.startswith(_VIRTUAL_MODELS)
 
 
 def _read_int(path, base=10):
@@ -58,9 +91,12 @@ def _read_int(path, base=10):
 MOUNT_TABLES = ("/proc/1/mounts", "/proc/self/mounts")
 
 
-def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath):
+def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath, wsl=None):
     """The real filesystems: [{"mount", "readonly", "errors"}], one per mount point, in table order.
-    mounts_path is a path or a list of them; the first one that can be read is used."""
+    mounts_path is a path or a list of them; the first one that can be read is used. wsl=None finds
+    out from the kernel."""
+    if wsl is None:
+        wsl = is_wsl()
     rows = None
     for path in ([mounts_path] if isinstance(mounts_path, str) else mounts_path):
         try:
@@ -83,6 +119,8 @@ def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath):
             continue
         if device.startswith("/dev/loop"):
             continue
+        if wsl and _WSL_SYSTEM.match(mount):
+            continue
         errors = None
         if fstype == "ext4":
             errors = _read_int(os.path.join(sys_root, "fs", "ext4", os.path.basename(resolve(device)), "errors_count"))
@@ -92,8 +130,11 @@ def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath):
     return list(found.values())[:MAX_MOUNTS]
 
 
-def devices(sys_root="/sys"):
-    """Disks with a failed-command counter: [{"device", "io_errors"}], sorted by name."""
+def devices(sys_root="/sys", mode="auto"):
+    """Disks with a failed-command counter: [{"device", "io_errors"}], sorted by name. mode is
+    TELEMETRY_BLOCKDEV: auto skips virtual disks, all keeps them, none sends no disk."""
+    if mode == "none":
+        return []
     block = os.path.join(sys_root, "block")
     try:
         names = sorted(os.listdir(block))
@@ -103,6 +144,8 @@ def devices(sys_root="/sys"):
     for name in names:
         if _NOT_DISKS.match(name):
             continue
+        if mode != "all" and is_virtual(sys_root, name):
+            continue
         n = _read_int(os.path.join(block, name, "device", "ioerr_cnt"), 0)   # "0x1a": base 0 reads the 0x
         if n is not None:
             out.append({"device": name, "io_errors": n})
@@ -111,15 +154,15 @@ def devices(sys_root="/sys"):
     return out
 
 
-def read(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath):
+def read(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath, blockdev="auto", wsl=None):
     """{"mounts": [...], "devices": [...]}. Never raises."""
     result = {"mounts": [], "devices": []}
     try:
-        result["mounts"] = mounts(mounts_path, sys_root, resolve)
+        result["mounts"] = mounts(mounts_path, sys_root, resolve, wsl)
     except Exception as e:   # a bug here must not cost the rest of the reading
         print(f"storage: mount table read failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     try:
-        result["devices"] = devices(sys_root)
+        result["devices"] = devices(sys_root, blockdev)
     except Exception as e:
         print(f"storage: disk error counters read failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     return result

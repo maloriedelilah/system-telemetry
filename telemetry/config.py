@@ -118,6 +118,13 @@ TELEMETRY_HOST = _flag("TELEMETRY_HOST", "0")       # run psutil host collector 
 TELEMETRY_SITES = _flag("TELEMETRY_SITES", "0")     # probe the public sites' health (pane only)
 TELEMETRY_POSTGRES = _flag("TELEMETRY_POSTGRES", "0")  # read this box's Postgres (dbserver, dbserver-2)
 
+# Disk failed-command counts (OPS-127, OPS-152): auto skips virtual disks (a Linode's QEMU disk, WSL's
+# Hyper-V ones), whose counts smartd's polling raises with nothing wrong; all keeps them; none sends none.
+# The box finds out for itself, so this is only for an odd one. Anything else reads as auto.
+_blockdev = os.environ.get("TELEMETRY_BLOCKDEV", "").strip().lower()
+BLOCKDEV = _blockdev if _blockdev in ("auto", "all", "none") else "auto"
+BLOCKDEV_SET_BADLY = bool(_blockdev) and BLOCKDEV != _blockdev
+
 # ---------------------------------------------------------------------------
 # Postgres (TELEMETRY_POSTGRES=1, Linux): telemetry/postgres.py. Read-only, as PG_ROLE over the local
 # socket by peer auth (README, "Postgres"). PG_CLUSTER names the series on Pane (default: hostname).

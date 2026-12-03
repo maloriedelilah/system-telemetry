@@ -511,7 +511,7 @@ def patch_cycle(mqtt_host="broker.test", refuse=False):
     main.nvidia.read_gpus = lambda: [dict(g) for g in LINUX_GPUS]
     main.nvidia.read_models = lambda gpus: dict(LINUX_MODELS)
     main.linux_host.read_host = lambda: LINUX_HOST
-    main.storage.read = lambda: {"mounts": [{"mount": "/", "readonly": 0, "errors": 0}], "devices": []}
+    main.storage.read = lambda **kw: {"mounts": [{"mount": "/", "readonly": 0, "errors": 0}], "devices": []}
     config.TELEMETRY_NVIDIA, config.TELEMETRY_LHM = True, False
     config.TELEMETRY_HOST, config.IS_LINUX = True, True
     config.MQTT_HOST, config.MQTT_PORT, config.MQTT_USER = mqtt_host, 1883, ""

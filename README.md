@@ -347,7 +347,7 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `security_event,site=<folder>,kind=<k>` and `inbox,site=<s>` | `count`; `waiting refused folder_ok` (site inboxes, OPS-147) |
 | `telemetry_version,version=<tag>,ring=<canary/main/off>` | `num` (the release as one number, v1.10.1 = 11001; `unknown` and 0 without a VERSION file; OPS-144, for Pane's Telemetry page) |
 | `fs,mount=<path>` | `readonly errors` (Linux host stats; `errors` on ext4 only; see "Storage health") |
-| `blockdev,device=<sdX>` | `io_errors` (Linux SCSI/SATA disks only) |
+| `blockdev,device=<sdX>` | `io_errors` (Linux SCSI/SATA disks only; virtual disks send none unless `TELEMETRY_BLOCKDEV=all`) |
 | `telemetry` | `up=1 gpus=<n>` (heartbeat every cycle, even with no GPU) |
 | `site,site=<label>,check=<health\|up>` | `up reachable code latency_ms db_ok cert_days` (TELEMETRY_SITES=1; `site_up` is what Pane's Sites page reads) |
 | `site_probe` | `sites healthy control_ok` (TELEMETRY_SITES=1) |
@@ -454,14 +454,21 @@ also sends, from `/proc` and `/sys` only (nothing touches the disks, so a hung d
 - **`fs_readonly{mount}`**, 1 when a real filesystem is mounted read-only. "Real" means on a block
   device or ZFS. Loop devices, snaps' squashfs, ISO images, tmpfs, overlay and network mounts are
   skipped. The mount table is init's (`/proc/1/mounts`), so a service's own sandboxed view never
-  counts.
+  counts. Under WSL, its own system images (the kernel headers and modules, `/mnt/wsl*`,
+  `/usr/lib/wsl`) are skipped too: WSL mounts them read-only from real `/dev` disks (OPS-152).
 - **`fs_errors{mount}`**, ext4's own error count for that filesystem (`/sys/fs/ext4/<dev>/errors_count`,
   kept in the superblock across reboots). Not sent for other filesystems.
 - **`blockdev_io_errors{device}`**, the failed-command count of each SCSI/SATA disk since boot
   (`/sys/block/<dev>/device/ioerr_cnt`). NVMe disks have no such counter, so they send none.
+  Virtual disks send none either (a Linode's QEMU disk, Hyper-V's and WSL's Msft ones, VMware,
+  VirtualBox), found from the disk's vendor and model: smartd's routine polling fails against them,
+  so the count climbs with nothing wrong, and their real failures belong to the host (OPS-152).
+  `TELEMETRY_BLOCKDEV=all` in `.env` sends them anyway, and `none` sends no disk; the default is `auto`.
 
-Pane treats a read-only mount as a failure, and any rise in either count as one too. No setup:
-these come with the release.
+Pane treats a read-only mount as a failure, and any rise in `fs_errors` within the hour as one too.
+`blockdev_io_errors` fails only on a burst of 20 or more in an hour: smartd polls every 30 minutes,
+and most disks reject a couple of its commands each time, so a healthy disk's count rises about 4
+an hour (OPS-151). No setup: these come with the release.
 
 ### Postgres (dbserver and dbserver-2)
 
