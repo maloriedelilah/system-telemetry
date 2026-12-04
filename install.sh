@@ -25,12 +25,8 @@
 #   --postgres     also read this box's Postgres (TELEMETRY_POSTGRES=1; dbserver and dbserver-2, OPS-61).
 #                  It needs the telemetry role and pg_hba line first (README, "Postgres").
 #   --no-postgres  turn it off. With neither, the box keeps what its .env already says.
-#   --inbox site:uid[:kind+kind]  give a site on this box an inbox (OPS-147, Linux): the folder
-#                  /var/lib/telemetry/inbox/<site>, owned by uid with the run user's group, mode 2770,
-#                  for the site's container to bind-mount. Telemetry sends what the site writes there
-#                  with this box's token, so the site holds none. Repeat for each site; the kinds, when
-#                  given, are the only security event kinds taken from it. TELEMETRY_INBOX in .env.
-#   --no-inbox     drop every inbox from .env (the folders are left). With neither, .env's are kept.
+#   Site inboxes need no option (OPS-154): every Linux install makes the drop folder
+#   /var/lib/telemetry/inbox/ (inbox-root.sh), and each site makes its own folder in it.
 #   The install dir must be root's in fleet mode, as update.sh requires: secrets/ is safe only
 #   inside a directory the run user can't rearrange.
 #
@@ -61,7 +57,7 @@ INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TTY_R="${TELEMETRY_TTY_R:-/dev/tty}"      # terminal for reading answers (overridable for tests)
 TTY_W="${TELEMETRY_TTY_W:-/dev/tty}"      # terminal for writing prompts
 RECONFIGURE=0
-PROFILE="" PANE_URL_ARG="" MODELS_ARG="" RUN_USER_ARG="" TOKEN_STDIN=0 SITES="" RING="" POSTGRES="" INBOX="" INBOX_SET=""
+PROFILE="" PANE_URL_ARG="" MODELS_ARG="" RUN_USER_ARG="" TOKEN_STDIN=0 SITES="" RING="" POSTGRES=""
 # Where the updater pieces go; overridable for the tests (same names update.sh and autoupdate.sh use).
 UNIT_DIR="${TELEMETRY_UNIT_DIR:-/etc/systemd/system}"
 SBIN_DIR="${TELEMETRY_SBIN:-/usr/local/sbin}"
@@ -88,8 +84,10 @@ while [[ $# -gt 0 ]]; do
         --no-sites)    SITES=0; shift ;;
         --postgres)    POSTGRES=1; shift ;;
         --no-postgres) POSTGRES=0; shift ;;
-        --inbox)       INBOX="${INBOX:+$INBOX,}${2:-}"; INBOX_SET=1; shift 2 || shift ;;
-        --no-inbox)    INBOX=""; INBOX_SET=0; shift ;;
+        --inbox|--no-inbox)
+            report "--inbox is gone" "read the options" "no inbox options (OPS-154)" "$1" \
+                "drop it: sites now make their own inbox folder, and every install makes the drop folder. Nothing was changed."
+            exit 2 ;;
         --ring)        RING="${2:-}"; shift 2 || shift ;;
         *) report "unknown argument" "read the command line" \
                "--reconfigure, or --profile host|gpu|vm --pane-url URL [--models ...] [--run-user NAME] [--token-stdin] [--sites], and --ring canary|main|off" \
@@ -256,7 +254,6 @@ LHM_GPU_INCLUDE=$LHM_INC
 TELEMETRY_HOST=$HOST_STATS
 TELEMETRY_SITES=$SITES
 TELEMETRY_POSTGRES=$POSTGRES
-TELEMETRY_INBOX=$INBOX
 
 MODEL_SOURCE=$MODEL_SOURCE
 MODEL_API_URL=$MODEL_URL
@@ -329,10 +326,6 @@ elif [[ -n "$SITES" ]]; then
     report "--sites/--no-sites are for fleet mode" "read the options" "--profile ... --sites" "--sites or --no-sites without --profile" \
         "add --profile (the interactive install keeps whatever .env says). Nothing was changed."
     exit 2
-elif [[ -n "$INBOX_SET" ]]; then
-    report "--inbox/--no-inbox are for fleet mode" "read the options" "--profile ... --inbox site:uid" "--inbox or --no-inbox without --profile" \
-        "add --profile (the interactive install keeps whatever .env says). Nothing was changed."
-    exit 2
 elif [[ -n "$POSTGRES" ]]; then
     report "--postgres/--no-postgres are for fleet mode" "read the options" "--profile ... --postgres" "--postgres or --no-postgres without --profile" \
         "add --profile (the interactive install keeps whatever .env says). Nothing was changed."
@@ -348,30 +341,6 @@ fi
 if [[ -z "$POSTGRES" ]]; then
     POSTGRES=0
     grep -qsx 'TELEMETRY_POSTGRES=1' "$INSTALL_DIR/.env" && POSTGRES=1
-fi
-# The inboxes (OPS-147): with no --inbox or --no-inbox, keep .env's, so a rerun never quietly cuts a
-# site off from Pane. Each entry is site:uid[:kind+kind]; a uid of 0 is refused (a root-owned inbox
-# would let the site's files pass as root's).
-INBOX_RE='^[a-z0-9][a-z0-9-]{0,39}:[1-9][0-9]{0,9}(:[a-z0-9_]{1,40}(\+[a-z0-9_]{1,40})*)?$'
-if [[ -z "$INBOX_SET" ]]; then
-    INBOX="$( (grep -sE '^TELEMETRY_INBOX=' "$INSTALL_DIR/.env" || true) | tail -n 1 | sed 's/^TELEMETRY_INBOX=//')"
-fi
-if [[ -n "$INBOX" ]]; then
-    seen_sites=" "
-    IFS=',' read -r -a inbox_entries <<<"$INBOX"
-    for e in "${inbox_entries[@]}"; do
-        if [[ ! "$e" =~ $INBOX_RE ]]; then
-            report "bad --inbox" "read --inbox (or TELEMETRY_INBOX in .env)" "site:uid or site:uid:kind+kind, e.g. amazonapi:10001:failed_signin+code_reuse" \
-                "'${e:0:80}'" "fix it: site is a-z, 0-9 and -, uid a number above 0, kinds a-z, 0-9 and _. Nothing was changed."
-            exit 2
-        fi
-        site="${e%%:*}"
-        if [[ "$seen_sites" == *" $site "* ]]; then
-            report "a site has two inboxes" "read --inbox" "each site once" "'$site' twice" "keep one. Nothing was changed."
-            exit 2
-        fi
-        seen_sites+="$site "
-    done
 fi
 # The update ring (OPS-75): only these three words. With no --ring, what .env says now is kept,
 # so a fleet-mode rewrite never quietly moves a canary back to main.
@@ -424,7 +393,6 @@ LHM_GPU_INCLUDE=
 TELEMETRY_HOST=1
 TELEMETRY_SITES=$SITES
 TELEMETRY_POSTGRES=$POSTGRES
-TELEMETRY_INBOX=$INBOX
 
 MODEL_SOURCE=$MODEL_SOURCE_F
 MODEL_API_URL=$MODEL_URL_F
@@ -438,7 +406,6 @@ ENV
     say "Wrote $INSTALL_DIR/.env (profile $PROFILE)"
     if [[ "$SITES" == 1 ]]; then say "Site probes are on (TELEMETRY_SITES=1). --no-sites turns them off."; fi
     if [[ "$POSTGRES" == 1 ]]; then say "Postgres readings are on (TELEMETRY_POSTGRES=1). --no-postgres turns them off."; fi
-    if [[ -n "$INBOX" ]]; then say "Site inboxes: ${INBOX//,/, } (TELEMETRY_INBOX). --no-inbox drops them."; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -579,34 +546,10 @@ if [[ "$OS" == linux ]]; then
         fi
     }
 
-    # The inboxes (OPS-147, Errata General #6191): the root is the run user's, 0755, so no site can
-    # swap its own folder for a link; each <site> folder is made without following links, owned by the
-    # site's uid with the run user's group, 2770 (the site writes, telemetry reads and deletes).
+    # The inbox drop folder (OPS-154): every Linux box gets it, so a site can make its own folder there.
+    # update.sh runs the same script on every release, so an existing box gets it with nothing typed.
     place_inboxes() {
-        [[ -n "$INBOX" ]] || return 0
-        local root="${TELEMETRY_INBOX_ROOT:-/var/lib/telemetry/inbox}" group e site uid p
-        group="$(id -gn "$RUN_USER")"
-        if [[ "$root" == /var/lib/telemetry/inbox ]]; then install -d -o root -g root -m 0755 /var/lib/telemetry; fi
-        if [[ -L "$root" || ( -e "$root" && ! -d "$root" ) ]]; then
-            report "the inbox folder isn't a plain directory" "check $root" "a directory, or nothing yet" \
-                "a symlink or a file" "move it aside and run this again. No inbox was set up."
-            exit 1
-        fi
-        install -d -o "$RUN_USER" -g "$group" -m 0755 "$root"
-        chown -h "$RUN_USER:$group" "$root"; chmod 0755 "$root"
-        IFS=',' read -r -a inbox_entries <<<"$INBOX"
-        for e in "${inbox_entries[@]}"; do
-            site="${e%%:*}"; uid="${e#*:}"; uid="${uid%%:*}"; p="$root/$site"
-            if [[ -L "$p" || ( -e "$p" && ! -d "$p" ) ]]; then
-                report "a site's inbox isn't a plain directory" "check $p" "a directory, or nothing yet" \
-                    "a symlink or a file" "move it aside and run this again. The other inboxes were set up."
-                continue
-            fi
-            [[ -d "$p" ]] || mkdir -m 0770 "$p"
-            chown -h "$uid:$group" "$p"
-            chmod 2770 "$p"
-            say "Inbox for $site: $p ($uid, group $group, 2770). Bind-mount it read-write into $site's container."
-        done
+        bash "$INSTALL_DIR/inbox-root.sh" "$RUN_USER" || warn "The inbox drop folder wasn't set up (above); telemetry runs without it."
     }
 
     if [[ "${TELEMETRY_SKIP_SERVICE:-0}" == 1 ]]; then

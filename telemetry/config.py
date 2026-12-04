@@ -149,37 +149,14 @@ SITES_CONTROL_URL = "https://www.google.com/generate_204"
 # backup pull writes C:\scripts\status\*.json.
 HEARTBEATS_DIR = os.environ.get("HEARTBEATS_DIR", "").strip()
 
-# Site inboxes (OPS-147): apps on this box hand heartbeats and security events to telemetry through a
-# folder each, and telemetry sends them with this box's token, so sites hold no Pane token. telemetry/inbox.py.
-#   TELEMETRY_INBOX=amazonapi:10001:failed_signin+code_reuse,mindboard:10003
-# is site:uid[:kind+kind...], comma-separated; install.sh --inbox writes it and makes the folders. Without
-# kinds, any kind matching the name rule is taken. Linux only for now.
+# Site inboxes (OPS-154): apps on this box hand heartbeats and security events to telemetry by writing
+# into a folder of their own under INBOX_ROOT, and telemetry sends them with this box's token, so sites hold
+# no Pane token. Nothing is configured per site: telemetry finds every folder (telemetry/inbox.py). The
+# drop folder is made by inbox-root.sh (install.sh and every update). Linux only for now. The variables
+# below are for tests; a box needs none of them.
 INBOX_ROOT = (os.environ.get("TELEMETRY_INBOX_ROOT", "").strip() or "/var/lib/telemetry/inbox")
-_INBOX_SITE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
-_INBOX_KIND = re.compile(r"[a-z0-9_]{1,40}")
-
-
-def _inbox(raw):
-    """{site: {"uid": int, "kinds": frozenset or None}} from TELEMETRY_INBOX; bad entries are skipped."""
-    out = {}
-    for entry in (raw or "").split(","):
-        entry = entry.strip()
-        if not entry:
-            continue
-        parts = entry.split(":")
-        if len(parts) not in (2, 3) or not _INBOX_SITE.fullmatch(parts[0]) or not parts[1].isdigit():
-            continue
-        kinds = None
-        if len(parts) == 3 and parts[2]:
-            ks = parts[2].split("+")
-            if not all(_INBOX_KIND.fullmatch(k) for k in ks):
-                continue
-            kinds = frozenset(ks)
-        out.setdefault(parts[0], {"uid": int(parts[1]), "kinds": kinds})
-    return out
-
-
-INBOX = _inbox(os.environ.get("TELEMETRY_INBOX", ""))
+INBOX_STATE = (os.environ.get("TELEMETRY_INBOX_STATE", "").strip() or "/var/lib/telemetry/state")
+SITES_ROOT = (os.environ.get("TELEMETRY_SITES_ROOT", "").strip() or "/opt")   # sites' platform.json (cross-check)
 
 # The self-updater's own heartbeat (OPS-75): autoupdate.sh, outside the checkout and run as root or
 # SYSTEM, writes telemetry-update.json here after each run. Read on every box when the folder

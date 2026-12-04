@@ -144,6 +144,14 @@ finish() {
         fi
     fi
     SO_FAR="checked out $tag; deps refreshed; the service isn't restarted yet"
+    if [[ "$OS" == linux && -f "$INSTALL_DIR/inbox-root.sh" ]]; then
+        # The inbox drop folder (OPS-154), made or put right on every release, so a box picks up a change
+        # with nothing typed. Telemetry runs without it, so a problem here is said, never fatal.
+        local run_user
+        run_user="$(systemctl show -p User --value "${SERVICE_NAME}.service" 2>/dev/null || true)"
+        bash "$INSTALL_DIR/inbox-root.sh" "${run_user:-root}" \
+            || say "The inbox drop folder wasn't set up (above); telemetry runs without it, and the next update tries again."
+    fi
     if [[ "$OS" == linux ]]; then
         # --no-block: the unit is a oneshot run by a timer; a failing telemetry run is the service's
         # business (journalctl), not a failed update.

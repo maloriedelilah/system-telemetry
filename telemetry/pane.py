@@ -245,10 +245,11 @@ def sends_lines(kinds):
 
 
 def inbox_lines(reading):
-    """Lines for inbox.read()'s reading (OPS-147): the sites' heartbeats, their security events
-    (security_event,site=<folder>,kind=<k> count=<n>, as pane_push sent them) and one
-    inbox,site=<s> waiting=<n>,refused=<n>,folder_ok=<1|0> line per site, so Pane sees a backlog or a
-    folder that's no longer what install.sh made."""
+    """Lines for inbox.read()'s reading (OPS-147, OPS-154): the sites' heartbeats, their security events
+    (security_event,site=<folder>,kind=<k> count=<n>, as pane_push sent them), one
+    inbox,site=<s> waiting=<n>,refused=<n>,folder_ok=<1|0>,owner=<uid> line per site, so Pane sees a backlog,
+    a folder it can't trust and who owns each, and one inbox_root line for the drop folder:
+    ok, sites, strays, over_cap, relearned (owners pinned while the state was missing) and shared_owner."""
     if not reading:
         return []
     lines = heartbeat_lines(reading.get("beats"))
@@ -256,7 +257,11 @@ def inbox_lines(reading):
         lines.append(_line("security_event", [("site", site), ("kind", kind)], [("count", n)]))
     for site, st in sorted((reading.get("stats") or {}).items()):
         lines.append(_line("inbox", [("site", site)], [("waiting", st.get("waiting")), ("refused", st.get("refused")),
-                                                      ("folder_ok", st.get("folder_ok"))]))
+                                                      ("folder_ok", st.get("folder_ok")), ("owner", st.get("owner"))]))
+    box = reading.get("box")
+    if box:
+        lines.append(_line("inbox_root", [], [(k, box.get(k)) for k in
+                                              ("ok", "sites", "strays", "over_cap", "relearned", "shared_owner")]))
     return [x for x in lines if x]
 
 
