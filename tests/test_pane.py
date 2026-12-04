@@ -512,6 +512,7 @@ def patch_cycle(mqtt_host="broker.test", refuse=False):
     main.nvidia.read_models = lambda gpus: dict(LINUX_MODELS)
     main.linux_host.read_host = lambda: LINUX_HOST
     main.storage.read = lambda **kw: {"mounts": [{"mount": "/", "readonly": 0, "errors": 0}], "devices": []}
+    main.inbox.read = lambda **kw: None   # the test box's own drop folder isn't under test here (OPS-154)
     config.TELEMETRY_NVIDIA, config.TELEMETRY_LHM = True, False
     config.TELEMETRY_HOST, config.IS_LINUX = True, True
     config.MQTT_HOST, config.MQTT_PORT, config.MQTT_USER = mqtt_host, 1883, ""
@@ -530,6 +531,51 @@ def test_run_once_both_ok():
         assert out[1].startswith("Published 1 GPU(s) + host stats for slimridge:"), out
     finally:
         p.stop()
+
+
+def test_run_once_sends_the_inbox_and_deletes_events_only_once_pane_took_them():
+    """OPS-154: the inbox lines ride the box's push; inbox.commit runs only after Pane said yes, and a
+    crash reading the inbox costs neither the host data nor MQTT."""
+    reading = {"beats": [], "events": [("amazonapi", "failed_signin", 2)],
+               "stats": {"amazonapi": {"waiting": 0, "refused": 0, "folder_ok": 1, "owner": 10001}},
+               "box": {"ok": 1, "sites": 1, "strays": 0, "over_cap": 0, "relearned": 0, "shared_owner": 0},
+               "taken": [("amazonapi", "failed_signin.aaaaaaaa.evt", 1, 2)]}
+    committed = []
+    saved_commit = main.inbox.commit
+    main.inbox.commit = lambda taken, root=None: committed.append(taken) or len(taken)
+    try:
+        for behavior, pushed in ((None, True), (respond(500, b"boom"), False)):
+            p = Pane(behavior)
+            committed.clear()
+            try:
+                setup(p.url)
+                patch_cycle()
+                main.inbox.read = lambda **kw: reading
+                with Capture():
+                    assert main.run_once() is pushed
+                body = p.requests[-1]["body"]
+                assert "security_event,site=amazonapi,kind=failed_signin count=2" in body, body
+                assert "inbox,site=amazonapi waiting=0,refused=0,folder_ok=1,owner=10001" in body, body
+                assert "inbox_root ok=1,sites=1,strays=0,over_cap=0,relearned=0,shared_owner=0" in body, body
+                assert committed == ([reading["taken"]] if pushed else []), committed
+            finally:
+                p.stop()
+        p = Pane()
+        try:
+            setup(p.url)
+            patch_cycle()
+            def boom(**kw):
+                raise RuntimeError("inbox bug")
+            main.inbox.read = boom
+            with Capture() as c:
+                assert main.run_once() is True
+            assert "!!! Site inboxes crashed" in c.err.getvalue()
+            assert FakeMQTT.published > 0 and "inbox" not in p.requests[-1]["body"]
+            assert committed == []
+        finally:
+            p.stop()
+    finally:
+        main.inbox.commit = saved_commit
 
 
 def test_sends_lines_sorted_unique_and_fixed_shape():

@@ -219,6 +219,7 @@ release.sh          maintainer: sign and push the tag vX.Y.Z on main, publish th
 allowed_signers     the keys whose release tags boxes install (OPS-75)
 requirements.lock   exact pins + sha256 of every file; what finish installs (tools/lock.py writes it)
 autoupdate.sh       the unattended updater: rings, PROMOTED, health check, rollback (OPS-75)
+inbox-root.sh       makes or puts back the site-inbox drop folder (install + every update, OPS-154)
 sites.txt           the public sites pane probes (TELEMETRY_SITES=1)
 .env.example        config schema reference (the installer writes the real .env)
 service/            systemd unit/timer + NSSM reference
@@ -344,7 +345,7 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `cpu,cpu=<name>` | `temp_c load_percent power_w` |
 | `mem` | `used_gb total_gb used_percent` |
 | `disk,disk=<name>` | `temp_c used_percent` |
-| `security_event,site=<folder>,kind=<k>` and `inbox,site=<s>` | `count`; `waiting refused folder_ok` (site inboxes, OPS-147) |
+| `security_event,site=<folder>,kind=<k>`, `inbox,site=<s>` and `inbox_root` | `count`; `waiting refused folder_ok owner`; `ok sites strays over_cap relearned shared_owner` (site inboxes, OPS-154) |
 | `telemetry_version,version=<tag>,ring=<canary/main/off>` | `num` (the release as one number, v1.10.1 = 11001; `unknown` and 0 without a VERSION file; OPS-144, for Pane's Telemetry page) |
 | `fs,mount=<path>` | `readonly errors` (Linux host stats; `errors` on ext4 only; see "Storage health") |
 | `blockdev,device=<sdX>` | `io_errors` (Linux SCSI/SATA disks only; virtual disks send none unless `TELEMETRY_BLOCKDEV=all`) |
@@ -418,32 +419,42 @@ Set `HEARTBEATS_DIR` to the folder (Chonky: `C:\scripts\status`). Each `*.json` 
 - Bad files and entries are reported by name and number, never by their text, and skipped.
 - Limits: 64 files of 64 KiB each, and 500 checks in all.
 
-### Site inboxes (Linux, OPS-147)
+### Site inboxes (Linux, OPS-154)
 
-One Pane token per box, held by telemetry: the sites on a box hold none. Each site gets a folder,
-`/var/lib/telemetry/inbox/<site>/`, and writes its heartbeats and security events there with pane's
-vendored `pane_inbox.py`; telemetry sends them with the box's token every cycle, labelled by the
-folder's name, so a site can never speak as another.
+One Pane token per box, held by telemetry: the sites on a box hold none. Sites hand their heartbeats
+and security events to telemetry by writing files into a folder of their own under one drop folder,
+`/var/lib/telemetry/inbox/`, with pane's vendored `pane_inbox.py`; telemetry sends them with the box's
+token every cycle, labelled by the folder's name, so a site can never speak as another.
 
-```
-sudo ./install.sh --profile host --pane-url http://100.92.61.42:8427 --inbox amazonapi:10001:failed_signin+code_reuse
-```
+Nothing is set up per site, and a site never waits on monitoring. install.sh makes the drop folder,
+and update.sh's finish puts it back on every release (`inbox-root.sh`), so there's no option to give.
+A site's `pane_inbox.py` makes its own `<site>/` folder the first time it writes, and telemetry finds it.
+If telemetry isn't there or the folder can't be made, the site carries on and its writes are dropped.
 
-- **`--inbox site:uid[:kind+kind]`** (repeat per site) makes the folder: owned by the site's uid with the
-  run user's group, mode 2770, under a root that's the run user's, 0755. Bind-mount only that folder,
-  read-write, into the site's own container. Given kinds are the only security event kinds taken from
-  it. Kept across reruns; `--no-inbox` drops them from `.env` (the folders stay).
+- **The drop folder** is root's, with telemetry's group, mode 3753: any site can make its own folder in
+  it but can't list it, nobody can rename or remove another's entry, and a new folder gets telemetry's
+  group so telemetry can read it. A drop folder Docker made first (root:root 0755) is put right.
+- **A site's folder** is `<site>/` (lowercase letters, digits and dashes, up to 32), owned by the site's
+  uid with telemetry's group, mode 2770. Bind-mount the drop folder, read-write, into the site's
+  container. Never add telemetry's group to a container: an owner in it is refused and shows red.
+- **Who owns which folder:** the first owner seen is pinned in `/var/lib/telemetry/state/inbox-owners.json`;
+  a folder whose owner changes is refused. Owners pinned again because the state was lost go amber
+  (`relearned`), as does one uid owning two folders (`shared_owner`). If `/opt/<site>/platform.json` has
+  `inbox.uid`, it's a cross-check of the owner, never a requirement. At most 64 site folders a cycle, 16
+  new owners pinned a cycle, and 256 pinned in all; the rest wait and are counted (`over_cap`). Anything
+  in the drop folder that isn't a site folder is skipped and counted (`strays`).
 - **What a site may write:** `heartbeat-<component>.json` (one check, `<site>-<component>`, in the
   heartbeat-file format; its age comes from `last_ok`, so a stopped site goes late and missed) and
-  `<kind>.<id>.evt` (a count, 1 to 1,000,000, never rewritten). Writers rename a dot-prefixed temp file
-  into place. Anything else is refused, counted and left alone.
-- **How it's read:** the folder is opened without following links and each file relative to it; a file
+  `<kind>.<id>.evt` (a count, 1 to 1,000,000, never rewritten; any kind of lowercase letters, digits and
+  underscores). Writers rename a dot-prefixed temp file into place. Anything else is refused, counted and
+  left alone.
+- **How it's read:** each folder is opened without following links and each file relative to it; a file
   counts only if it's a regular file with one link, owned by the folder's owner, under the size cap.
   Event files are deleted only after Pane has taken the push, and only if they're still the file that
-  was read. At most 500 event files per site a cycle; the rest wait. The folder itself must still be what
-  install.sh made (the configured uid, the run user's group, 2770), and the root must belong to root or the
-  run user, or nothing is read from it. The kind `unknown` is always taken, kinds list or not. Each cycle
-  sends `inbox,site=<s> waiting=<n>,refused=<n>,folder_ok=<1|0>`, so Pane sees a backlog or a changed folder.
+  was read. At most 500 event files per site a cycle; the rest wait. Each cycle sends
+  `inbox,site=<s> waiting=<n>,refused=<n>,folder_ok=<1|0>,owner=<uid>` per site and one
+  `inbox_root ok,sites,strays,over_cap,relearned,shared_owner` line, so Pane sees a backlog, a folder it
+  can't trust, and a drop folder that's missing or changed.
 
 ### Storage health (Linux, OPS-127)
 

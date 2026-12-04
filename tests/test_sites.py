@@ -555,6 +555,7 @@ def _cycle_config(pane_url, sites_path, host=None):
     config.TELEMETRY_NVIDIA, config.TELEMETRY_LHM = False, False
     config.TELEMETRY_HOST, config.IS_LINUX = host is not None, True
     main.linux_host.read_host = lambda: host
+    main.inbox.read = lambda **kw: None   # the test box's own drop folder isn't under test here (OPS-154)
     config.TELEMETRY_SITES = True
     config.SITES_FILE = sites_path
     config.SITES_TIMEOUT = 3.0

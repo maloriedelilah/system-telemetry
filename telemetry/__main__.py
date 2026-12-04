@@ -79,8 +79,8 @@ def sending_kinds(folders):
         kinds += ["cpu", "mem", "disk"]
     if config.TELEMETRY_HOST and config.IS_LINUX:
         kinds.append("fs")    # not blockdev: NVMe-only boxes rightly send none (OPS-127)
-    if config.INBOX:
-        kinds.append("inbox")  # one inbox line per site, every cycle (OPS-147)
+    # Not inbox (OPS-154): sites come and go by themselves, so their inbox series appear and end with no
+    # gap; whole-box silence is the host chip's to catch.
     if config.TELEMETRY_SITES and not config.LOOP_INTERVAL:
         kinds.append("site")
     if folders:   # HEARTBEATS_DIR when set (even if missing: then it's a gap), the updater's folder if it exists
@@ -138,10 +138,10 @@ def run_once():
                           "one entry per check", f"{type(e).__name__}: {e}",
                           "this is a bug in telemetry/heartbeats.py; host and GPU data still go out")
 
-    # Site inboxes (OPS-147): what apps on this box handed over, sent with this box's token. Fenced off
+    # Site inboxes (OPS-154): what apps on this box handed over, sent with this box's token. Fenced off
     # like the rest. The event files are deleted only once Pane has taken the push (inbox.commit below).
     box = None
-    if config.INBOX:
+    if config.TELEMETRY_HOST and config.IS_LINUX:
         try:
             box = inbox.read()
         except Exception as e:
