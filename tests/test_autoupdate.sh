@@ -199,7 +199,8 @@ check "and keeps the release" has 'updated: .* -> v1.8.0'
 
 echo "== autoupdate: update.sh failing after the checkout moved is rolled back, not trusted (Errata L5)"
 cp "$origin/update.sh" "$work/update.sh.real"
-sed -i 's|^if \[\[ "\${1:-}" == "--finish" \]\]; then$|[ "${1:-}" = --finish ] \&\& { echo "!!! the service did not come back (test)" >\&2; exit 1; }\n\&|' "$origin/update.sh"
+# NSSM's UTF-16 output first (NUL bytes, as on Windows), so the reason must still be found (OPS-161).
+sed -i 's|^if \[\[ "\${1:-}" == "--finish" \]\]; then$|[ "${1:-}" = --finish ] \&\& { printf "S\\0E\\0R\\0V\\0I\\0C\\0E\\0\\n\\0" >\&2; echo "!!! the service did not come back (test)" >\&2; exit 1; }\n\&|' "$origin/update.sh"
 grep -q 'the service did not come back' "$origin/update.sh" || fail "the test couldn't break finish" "update.sh's --finish dispatch line moved"
 release 1.8.5
 cp "$work/update.sh.real" "$origin/update.sh"
