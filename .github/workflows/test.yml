@@ -75,11 +75,33 @@ jobs:
             test "$(sed -n "$((n + 1))p" "$f" | tr -d '\r')" = ":elevate" || { echo "::error::$f: only a label may follow the bash line"; exit 1; }
           done
 
+  windows:
+    # Windows boxes (Chonky, Eighty-Eight) run this package too. v1.12.2 imported a Unix-only module and
+    # crashed on every Windows box (OPS-161); this catches that before a release, not after.
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies (the hashed lock, as boxes do)
+        run: pip install --require-hashes --no-deps -r requirements.lock
+      - name: Every module imports on Windows
+        shell: bash
+        run: |
+          for f in telemetry/*.py; do
+            m="telemetry.$(basename "$f" .py)"
+            python -I -c "import sys; sys.path.insert(0, '.'); import $m" || { echo "::error::$m doesn't import on Windows"; exit 1; }
+          done
+      - name: One cycle's lines build on Windows (no Pane, no MQTT)
+        shell: bash
+        run: python -B tests/test_windows_smoke.py
+
   test:
     runs-on: ubuntu-24.04
-    needs: [python, shell]
+    needs: [python, shell, windows]
     if: always()
     steps:
       - run: |
-          echo "python: ${{ needs.python.result }}, shell: ${{ needs.shell.result }}"
-          test "${{ needs.python.result }}" = success && test "${{ needs.shell.result }}" = success
+          echo "python: ${{ needs.python.result }}, shell: ${{ needs.shell.result }}, windows: ${{ needs.windows.result }}"
+          test "${{ needs.python.result }}" = success && test "${{ needs.shell.result }}" = success && test "${{ needs.windows.result }}" = success

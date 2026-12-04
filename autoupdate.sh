@@ -198,7 +198,9 @@ fi
 log "updating $current -> $candidate (ring $ring, baseline $base lines)"
 upd_failed=""
 if ! bash "$INSTALL_DIR/update.sh" --auto "$candidate" >"$STATE_DIR/last-update.log" 2>&1; then
-    first_err="$(sed 's/\x1b\[[0-9;]*m//g' "$STATE_DIR/last-update.log" | grep -m1 '^!!!' | cut -c1-200)"
+    # tr drops NULs: on Windows, NSSM writes UTF-16 into this log, and grep would answer "Binary file
+    # matches" instead of the line (OPS-161). -a reads it as text either way.
+    first_err="$(tr -d '\000\r' <"$STATE_DIR/last-update.log" | sed 's/\x1b\[[0-9;]*m//g' | grep -a -m1 '^!!!' | cut -c1-200)"
     now_at="$(g describe --tags --exact-match HEAD 2>/dev/null || true)"
     if [[ "$now_at" == "$current" ]]; then
         finish_run failed false "update.sh refused or failed before changing anything: $first_err (log: $STATE_DIR/last-update.log)"
