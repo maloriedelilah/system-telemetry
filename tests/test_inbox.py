@@ -83,6 +83,11 @@ os.symlink(b.root, link)
 check("a drop folder that's a link isn't followed", inbox.read(link, b.state, b.opt, NOW)["box"]["ok"] == 0)
 check("an empty drop folder as inbox-root.sh makes it: ok=1, no sites", b.read()["box"] ==
       {"ok": 1, "sites": 0, "strays": 0, "over_cap": 0, "relearned": 0, "shared_owner": 0}, b.read()["box"])
+check("and the pin file is written empty, so a box's first site isn't 're-learned'", b.pins() == {}, b.pins())
+b.site("amazonapi", 10001)
+r = b.read()
+check("a site that starts after that is pinned, not counted as re-learned", r["box"]["relearned"] == 0
+      and b.pins() == {"amazonapi": owner_of(b, "amazonapi")}, (r["box"], b.pins()))
 
 # --- discovery, events and heartbeats, nothing configured ------------------------------------------
 b = Box()

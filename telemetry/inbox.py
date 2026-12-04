@@ -293,7 +293,9 @@ def read(root=None, state_dir=None, sites_root=None, now=None):
             finally:
                 os.close(dfd)
         box["shared_owner"] = sum(len(v) for v in owners.values() if len(v) > 1)
-        if new_pins and not _save_pins(state_dir, pins):
+        # A missing pin file is written even with nothing in it, so "relearned" means the state was there
+        # once and went away (a reinstall, a wiped disk), not that this box simply had no sites yet.
+        if (new_pins or not had_state) and not _save_pins(state_dir, pins):
             _say_once(("pins", state_dir), "The inbox owners couldn't be saved", f"wrote {state_dir}/{PIN_FILE}",
                       "a folder telemetry can write (inbox-root.sh makes it)", "not writable",
                       "the next update makes it; until then owners are re-learned every cycle (amber on Pane)")
