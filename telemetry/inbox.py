@@ -41,16 +41,20 @@ read() and commit() never raise. Linux only (dir_fd); elsewhere read() returns n
 """
 
 import errno
-import grp
 import json
 import os
-import pwd
 import re
 import stat
 import sys
 import time
 
 from . import config, heartbeats
+
+try:                        # Unix only. Windows boxes import this module but never read an inbox
+    import grp              # (OPS-150), and v1.12.2 crashed there at import (OPS-161).
+    import pwd
+except ImportError:
+    grp = pwd = None
 
 MAX_SITES = 64               # site folders read per cycle
 MAX_NEW_PINS = 16            # owners pinned per cycle
@@ -120,6 +124,8 @@ def _root_problem(st):
 
 def _in_our_group(uid):
     """True when uid is in telemetry's group (primary or listed), so it could read every site's folder."""
+    if pwd is None or grp is None:
+        return False
     gid = os.getegid()
     try:
         pw = pwd.getpwuid(uid)
