@@ -185,9 +185,9 @@ only if it parses, by rename), so the updater moves with the fleet. Each run:
 10. writes the `telemetry-update` heartbeat, which Pane shows with the others: not ok after a
    failure or rollback, and late when the updater stops running.
 
-**Pane's fleet settings** (OPS-158) are live: changing them needs no PR, release or deploy. Pane serves
-`/fleet/updates.json` read-only on its installer port, and each box reads it from the host in its own
-`PANE_URL`, on port 8429:
+**Pane's fleet settings** (OPS-158) are live: changing them needs no PR, release or deploy. Pane serves them
+from its admin site, and every box with `PANE_URL` set reads
+`https://pane.soyarma.net/fleet/updates.json` (a name for pane's tailnet address, OPS-165):
 
 ```json
 {"paused": false, "skip": ["v1.12.2"]}

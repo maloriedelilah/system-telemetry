@@ -8,7 +8,7 @@
 #
 # Each run:
 #   1. ring (TELEMETRY_UPDATE_RING in the box's .env): canary | main (default) | off
-#   2. the live brakes, from Pane (OPS-158): http://<the box's Pane host>:8429/fleet/updates.json,
+#   2. the live brakes, from Pane (OPS-158): https://pane.soyarma.net/fleet/updates.json (tailnet only),
 #      {"paused": bool, "skip": ["vX.Y.Z", ...]}, set on Pane's admin page, never in this repo.
 #      Paused stops every box, canaries too; a skipped tag is never taken. They can only stop an
 #      update, never start one, and Pane unreachable or no file means carry on by age.
@@ -108,7 +108,9 @@ current="$(g describe --tags --exact-match HEAD 2>/dev/null || true)"
 
 # --- the live brakes on Pane (OPS-158) -------------------------------------------------------
 # Malorie: live settings live outside code, so pausing a rollout needs no PR, review or deploy.
-# Pane's installer serves the file on the tailnet; its host is the one in this box's PANE_URL. The
+# Pane's admin site serves the file at https://pane.soyarma.net, a name for pane's tailnet address
+# (Malorie, Dec 5: the admin site owns the settings and serves them, OPS-165). A box with Pane off
+# (no PANE_URL) doesn't read it. https, so a box on the tailnet knows it's Pane answering. The
 # file can only stop updates (pause, skip): every release still has to pass update.sh's signature
 # check, so a spoofed file can delay an update but never install one.
 fleet_dir="$(mktemp -d)"
@@ -118,11 +120,10 @@ trap 'rm -rf "$fleet_dir" "$STATE_DIR/autoupdate.lock"' EXIT
 fleet_paused=false
 if [[ -n "${TELEMETRY_FLEET_SETTINGS_URL+set}" ]]; then
     fleet_url="$TELEMETRY_FLEET_SETTINGS_URL"
+elif grep -qE '^PANE_URL=[^[:space:]]' "$INSTALL_DIR/.env" 2>/dev/null; then
+    fleet_url="https://pane.soyarma.net/fleet/updates.json"
 else
-    # Only a plain host name or IPv4 address counts; anything else means no settings URL.
-    pane_host="$(grep -E '^PANE_URL=https?://' "$INSTALL_DIR/.env" 2>/dev/null | tail -n 1 \
-        | sed -nE 's#^PANE_URL=https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?[[:space:]]*$#\1#p' || true)"
-    fleet_url="${pane_host:+http://$pane_host:8429/fleet/updates.json}"
+    fleet_url=""
 fi
 if [[ -n "$fleet_url" ]]; then
     # Linux: never the venv. This runs as root, and the run user owns the venv, whose .pth files

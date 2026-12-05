@@ -236,9 +236,8 @@ fleet() { printf '%s' "$1" >"$www/fleet/updates.json"; }
 FAKE_GOOD=v1.9.0 run || fail "bringing the canary up to date failed" "$(tail -n 8 "$out")"
 start="$(at)"
 check "the canary starts current (v1.9.0)" test "$start" = v1.9.0
-# The address comes from the box's own PANE_URL: same host, the installer's port 8429.
-unset TELEMETRY_FLEET_SETTINGS_URL
-printf 'PANE_URL=http://127.0.0.1:8427\n' >"$box/.env.pane"; sed -i '/^PANE_URL=/d' "$box/.env"; cat "$box/.env.pane" >>"$box/.env"
+# The default is Pane's admin site (checked at the end of this section); here, a local stand-in.
+export TELEMETRY_FLEET_SETTINGS_URL="http://127.0.0.1:8429/fleet/updates.json"
 release 1.10.0
 fleet '{"paused": true, "skip": []}'
 # A tripwire in the run user's venv: root must never run it (Errata, OPS-158: .pth files run even under -I).
@@ -286,6 +285,25 @@ export TELEMETRY_FLEET_SETTINGS_URL=""
 release 1.16.0
 FAKE_GOOD=v1.16.0 run || true
 check "an empty TELEMETRY_FLEET_SETTINGS_URL doesn't read Pane at all" bash -c '! grep -q "update settings" "$1"' _ "$out"
+unset TELEMETRY_FLEET_SETTINGS_URL
+# A curl that notes the settings URL it's given and answers as if Pane can't be reached (no network here).
+realcurl="$(PATH="${PATH#"$work/bin:"}" command -v curl)"
+cat >"$work/bin/curl" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in *fleet/updates.json*) echo "\$a" >>"$work/curl-urls"; exit 7 ;; esac; done
+exec "$realcurl" "\$@"
+SH
+chmod +x "$work/bin/curl"
+release 1.17.0
+FAKE_GOOD=v1.17.0 run || true
+check "by default, a box with PANE_URL reads https://pane.soyarma.net/fleet/updates.json" grep -q 'https://pane.soyarma.net/fleet/updates.json' "$work/curl-urls"
+sed -i '/^PANE_URL=/d' "$box/.env"
+release 1.18.0
+: >"$work/curl-urls"; FAKE_GOOD=v1.18.0 run || true
+check "a box with Pane off (no PANE_URL) doesn't read Pane" bash -c '! grep -q "pane.soyarma.net" "$1"' _ "$work/curl-urls"
+printf 'PANE_URL=http://pane:8427\n' >>"$box/.env"
+rm -f "$work/bin/curl"
+export TELEMETRY_FLEET_SETTINGS_URL=""
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "AUTOUPDATE CHECKS FAILED: $FAILS of $((CHECKS + FAILS))"; exit 1; fi
