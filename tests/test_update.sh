@@ -37,6 +37,8 @@ printf 'release 1.1.0\n' >"$origin/release.txt"
 export TELEMETRY_REPO="$origin" TELEMETRY_SKIP_SERVICE=1
 # First-seen records and the trusted signers live outside the checkout; keep the tests' own.
 export TELEMETRY_STATE_DIR="$work/state" TELEMETRY_ALLOWED_SIGNERS="$work/no-signers-yet"
+# The installed self-updater's folder: the tests' own, never this machine's /usr/local/sbin (OPS-158).
+export TELEMETRY_SBIN="$work/sbin"
 
 # A box from the tarball days: v1.0.0's files, no .git, plus its own config and secrets.
 box="$work/box"
@@ -286,6 +288,35 @@ if PATH="$work/finbin:$PATH" TELEMETRY_SKIP_SERVICE=0 bash "$fin/update.sh" --fi
 check "it says the drop folder wasn't set up, and the update finishes" has "The inbox drop folder wasn't set up"
 check "/etc wasn't touched through the link" test "$(stat -c '%U %G %a' /etc)" = "root root 755"
 rm -f "$work/fin-inbox"; unset TELEMETRY_INBOX_ROOT TELEMETRY_INBOX_STATE
+
+echo "== update.sh: finish refreshes the installed self-updater from the release (OPS-158)"
+mkdir -p "$TELEMETRY_SBIN"; upd="$TELEMETRY_SBIN/telemetry-autoupdate"
+fin_run() { PATH="$work/finbin:$PATH" TELEMETRY_SKIP_SERVICE=0 bash "$fin/update.sh" --finish v1.0.0 >"$out" 2>&1; }
+printf '#!/usr/bin/env bash\necho release updater\n' >"$fin/autoupdate.sh"
+fin_run || fail "finish failed" "$(tail -n 6 "$out")"
+check "no installed updater: none is made" test ! -e "$upd"
+printf '#!/usr/bin/env bash\necho old updater\n' >"$upd"; chmod 0700 "$upd"
+fin_run || fail "finish failed" "$(tail -n 6 "$out")"
+check "the installed updater is replaced with the release's" cmp -s "$fin/autoupdate.sh" "$upd"
+check "root-owned 0755" test "$(stat -c '%U %a' "$upd")" = "root 755"
+check "it says so" has "Self-updater refreshed from v1.0.0"
+check "no temp file is left" bash -c '! ls -A "$1" | grep -q "\.new\."' _ "$TELEMETRY_SBIN"
+fin_run || fail "finish failed" "$(tail -n 6 "$out")"
+check "an up-to-date updater is left alone, quietly" bash -c '! grep -q "Self-updater" "$1"' _ "$out"
+printf '#!/usr/bin/env bash\nif then fi (\n' >"$fin/autoupdate.sh"
+fin_run || fail "a broken release updater failed the finish" "$(tail -n 6 "$out")"
+check "a copy that doesn't parse isn't installed" grep -q 'echo release updater' "$upd"
+check "and it says so" has "autoupdate.sh doesn't parse; the installed self-updater is left as it is"
+printf '#!/usr/bin/env bash\necho release updater 2\n' >"$fin/autoupdate.sh"
+rm -f "$upd"; ln -s /etc/hostname "$upd"
+fin_run || fail "a linked updater failed the finish" "$(tail -n 6 "$out")"
+check "a link isn't written through" test -L "$upd"
+check "/etc/hostname untouched" bash -c '! grep -q "release updater" /etc/hostname'
+rm -f "$upd" "$fin/autoupdate.sh"
+printf 'x\n' >"$upd"
+fin_run || fail "a release with no autoupdate.sh failed the finish" "$(tail -n 6 "$out")"
+check "a release with no autoupdate.sh leaves the installed one" test "$(cat "$upd")" = x
+rm -f "$upd"
 
 echo "== update.sh: only the argument and the tag lookup set target (OPS-107)"
 # A Windows-only loop named "target" replaced the release tag with a file path, so every unattended Windows

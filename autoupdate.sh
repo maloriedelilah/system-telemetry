@@ -8,11 +8,13 @@
 #
 # Each run:
 #   1. ring (TELEMETRY_UPDATE_RING in the box's .env): canary | main (default) | off
-#   2. reads main's tip: AUTOUPDATE_PAUSED there stops every box, canaries too; PROMOTED lists the
-#      tags the main ring may take
-#   3. picks the newest vX.Y.Z above the installed one that isn't on this box's bad list
-#   4. main ring: only a PROMOTED tag, and only once SOAK_S (24 h) has passed since this box first
-#      saw it; canary: at once
+#   2. the live brakes, from Pane (OPS-158): http://<the box's Pane host>:8429/fleet/updates.json,
+#      {"paused": bool, "skip": ["vX.Y.Z", ...]}, set on Pane's admin page, never in this repo.
+#      Paused stops every box, canaries too; a skipped tag is never taken. They can only stop an
+#      update, never start one, and Pane unreachable or no file means carry on by age.
+#      (AUTOUPDATE_PAUSED on main still stops every box too, until OPS-160 removes it.)
+#   3. picks the newest vX.Y.Z above the installed one that isn't skipped or on this box's bad list
+#   4. main ring: once SOAK_S (24 h) has passed since this box first saw it; canary: at once
 #   5. baseline: one telemetry run now, to know the box is healthy and how many lines it pushes
 #   6. update.sh --auto <tag>  (signature, moved-tag and on-main checks all happen there)
 #   7. health: the run succeeds, says "telemetry <tag>", and pushes no fewer lines than the baseline
@@ -22,7 +24,7 @@
 #
 # Env (tests and odd boxes): TELEMETRY_DIR, TELEMETRY_STATE_DIR, TELEMETRY_UPDATER_HEARTBEAT_DIR,
 # TELEMETRY_REPO, TELEMETRY_DEPLOY_KEY, TELEMETRY_SOAK_S, TELEMETRY_HEALTH_WAIT_S,
-# TELEMETRY_HEALTH_RETRY_S.
+# TELEMETRY_HEALTH_RETRY_S, TELEMETRY_FLEET_SETTINGS_URL (set but empty: don't read Pane's brakes).
 set -euo pipefail
 export LC_ALL=C
 umask 022
@@ -104,9 +106,67 @@ ring="${ring:-main}"
 current="$(g describe --tags --exact-match HEAD 2>/dev/null || true)"
 [[ "$current" =~ $VER_RE ]] || finish_run failed false "the checkout isn't on a release tag (${current:-none}): run ./update.sh by hand"
 
+# --- the live brakes on Pane (OPS-158) -------------------------------------------------------
+# Malorie: live settings live outside code, so pausing a rollout needs no PR, review or deploy.
+# Pane's installer serves the file on the tailnet; its host is the one in this box's PANE_URL. The
+# file can only stop updates (pause, skip): every release still has to pass update.sh's signature
+# check, so a spoofed file can delay an update but never install one.
+fleet_dir="$(mktemp -d)"
+# A pause exits here, before the trap further down, so this one cleans up after it.
+trap 'rm -rf "$fleet_dir" "$STATE_DIR/autoupdate.lock"' EXIT
+: >"$fleet_dir/skip"
+fleet_paused=false
+if [[ -n "${TELEMETRY_FLEET_SETTINGS_URL+set}" ]]; then
+    fleet_url="$TELEMETRY_FLEET_SETTINGS_URL"
+else
+    # Only a plain host name or IPv4 address counts; anything else means no settings URL.
+    pane_host="$(grep -E '^PANE_URL=https?://' "$INSTALL_DIR/.env" 2>/dev/null | tail -n 1 \
+        | sed -nE 's#^PANE_URL=https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?[[:space:]]*$#\1#p' || true)"
+    fleet_url="${pane_host:+http://$pane_host:8429/fleet/updates.json}"
+fi
+if [[ -n "$fleet_url" ]]; then
+    fleet_py="$INSTALL_DIR/venv/bin/python"
+    [[ "$OS" == windows ]] && fleet_py="$INSTALL_DIR/venv/Scripts/python.exe"
+    [[ -x "$fleet_py" ]] || fleet_py="$(command -v python3 || true)"
+    if ! curl -q -fsS --proto '=http,https' --max-time 3 --max-filesize 4096 -o "$fleet_dir/updates.json" "$fleet_url" 2>"$fleet_dir/err"; then
+        log "Pane's update settings weren't read ($(tr '\n' ' ' <"$fleet_dir/err" | cut -c1-120)); carrying on by age"
+    elif [[ -z "$fleet_py" ]]; then
+        log "no Python to read Pane's update settings with; carrying on by age"
+    elif ! "$fleet_py" -I -c '
+import json, re, sys
+ver = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+def pairs(kv):
+    keys = [k for k, _ in kv]
+    if len(keys) != len(set(keys)):
+        raise ValueError("a key appears twice")
+    return dict(kv)
+raw = open(sys.argv[1], "rb").read()
+if len(raw) > 4096:
+    raise ValueError("bigger than 4 KiB")
+d = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+if not isinstance(d, dict) or set(d) - {"paused", "skip"}:
+    raise ValueError("keys must be paused and skip")
+paused, skip = d.get("paused", False), d.get("skip", [])
+if not isinstance(paused, bool):
+    raise ValueError("paused must be true or false")
+if not isinstance(skip, list) or len(skip) > 64 or not all(isinstance(t, str) and ver.fullmatch(t) for t in skip):
+    raise ValueError("skip must be a list of up to 64 vX.Y.Z tags")
+open(sys.argv[2], "w", newline="\n").write("".join(t + "\n" for t in skip))
+sys.stdout.write("true" if paused else "false")
+' "$fleet_dir/updates.json" "$fleet_dir/skip" >"$fleet_dir/paused" 2>"$fleet_dir/err"; then
+        : >"$fleet_dir/skip"
+        log "!!! Pane's update settings were refused. Did: read $fleet_url. Expected: {\"paused\": true|false, \"skip\": [\"vX.Y.Z\", ...]}. Got: $(tail -n 1 "$fleet_dir/err" | cut -c1-120). Next: fix it on Pane's admin page; carrying on by age meanwhile."
+    else
+        # Stripped anyway: Windows' Python ends lines with \r\n, and only an exact "true" pauses.
+        fleet_paused="$(tr -d '\r\n[:space:]' <"$fleet_dir/paused")"
+        sed -i 's/\r$//' "$fleet_dir/skip"
+    fi
+fi
+[[ "$fleet_paused" == true ]] && finish_run paused true "paused on Pane; staying at $current"
+
 # --- what GitHub has -----------------------------------------------------------------------
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp" "$STATE_DIR/autoupdate.lock"' EXIT
+trap 'rm -rf "$tmp" "$fleet_dir" "$STATE_DIR/autoupdate.lock"' EXIT
 case "$REPO_URL" in
     git@*|ssh://*)
         [[ -r "$KEY" ]] || finish_run failed false "no deploy key at $KEY"
@@ -127,7 +187,7 @@ if ! tags="$(gx ls-remote --tags --refs "$REPO_URL" 'v*' 2>"$tmp/err")"; then
     finish_run failed false "could not list the releases: $(tr '\n' ' ' <"$tmp/err" | cut -c1-200)"
 fi
 touch "$STATE_DIR/bad" "$STATE_DIR/runner-seen"
-candidate=""
+candidate="" skipped=""
 best="$(verkey "$current")"
 while read -r t; do
     [[ "$t" =~ $VER_RE ]] || continue
@@ -135,14 +195,16 @@ while read -r t; do
     awk -v t="$t" '$1 == t { f = 1 } END { exit !f }' "$STATE_DIR/runner-seen" || printf '%s %s\n' "$t" "$(now)" >>"$STATE_DIR/runner-seen"
     grep -qxF "$t" "$STATE_DIR/bad" && continue
     k="$(verkey "$t")"
+    if grep -qxF "$t" "$fleet_dir/skip"; then
+        [[ "$k" > "$best" ]] && skipped="${skipped:+$skipped, }$t"
+        continue
+    fi
     [[ "$k" > "$best" ]] && { best="$k"; candidate="$t"; }
 done < <(printf '%s\n' "$tags" | awk '$2 ~ /^refs\/tags\/v[0-9]/ { sub(/^refs\/tags\//, "", $2); print $2 }')
-[[ -n "$candidate" ]] || finish_run current true "at $current, the newest release this box takes"
+[[ -n "$candidate" ]] || finish_run current true "at $current, the newest release this box takes${skipped:+ ($skipped skipped on Pane)}"
 
+# The main ring goes by age (OPS-158): no list to promote to, only the soak.
 if [[ "$ring" == main ]]; then
-    if ! gx -C "$peek" show main:PROMOTED 2>/dev/null | tr -d '\r' | grep -qxF "$candidate"; then
-        finish_run waiting true "$candidate isn't in PROMOTED yet; staying at $current"
-    fi
     seen="$(awk -v t="$candidate" '$1 == t { print $2; exit }' "$STATE_DIR/runner-seen")"
     if (( $(now) - seen < SOAK_S )); then
         finish_run waiting true "$candidate soaks until $(date -u -d "@$((seen + SOAK_S))" +%Y-%m-%dT%H:%MZ 2>/dev/null || echo "$((seen + SOAK_S))"); staying at $current"
