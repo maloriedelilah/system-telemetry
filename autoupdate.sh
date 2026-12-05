@@ -125,14 +125,27 @@ else
     fleet_url="${pane_host:+http://$pane_host:8429/fleet/updates.json}"
 fi
 if [[ -n "$fleet_url" ]]; then
-    fleet_py="$INSTALL_DIR/venv/bin/python"
-    [[ "$OS" == windows ]] && fleet_py="$INSTALL_DIR/venv/Scripts/python.exe"
-    [[ -x "$fleet_py" ]] || fleet_py="$(command -v python3 || true)"
+    # Linux: never the venv. This runs as root, and the run user owns the venv, whose .pth files
+    # run even under -I (Errata, OPS-158; update.sh's pip uses runuser for the same reason). The
+    # system Python, root-owned, with -S so no site directory loads. Windows: the service and the
+    # venv are SYSTEM's, which no lesser user can write.
+    fleet_flags=(-I -S)
+    if [[ "$OS" == windows ]]; then
+        fleet_py="$INSTALL_DIR/venv/Scripts/python.exe"
+        [[ -x "$fleet_py" ]] || fleet_py="$(command -v python3 || true)"
+    else
+        fleet_py=/usr/bin/python3
+        fleet_real="$(readlink -f "$fleet_py" 2>/dev/null || true)"
+        if [[ ! -x "$fleet_real" || "$(stat -c %u "$fleet_real" 2>/dev/null)" != 0 \
+              || -n "$(find "$fleet_real" -maxdepth 0 -perm /022 2>/dev/null)" ]]; then
+            fleet_py=""
+        fi
+    fi
     if ! curl -q -fsS --proto '=http,https' --max-time 3 --max-filesize 4096 -o "$fleet_dir/updates.json" "$fleet_url" 2>"$fleet_dir/err"; then
         log "Pane's update settings weren't read ($(tr '\n' ' ' <"$fleet_dir/err" | cut -c1-120)); carrying on by age"
     elif [[ -z "$fleet_py" ]]; then
-        log "no Python to read Pane's update settings with; carrying on by age"
-    elif ! "$fleet_py" -I -c '
+        log "no root-owned /usr/bin/python3 to read Pane's update settings with; carrying on by age"
+    elif ! "$fleet_py" "${fleet_flags[@]}" -c '
 import json, re, sys
 ver = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 def pairs(kv):

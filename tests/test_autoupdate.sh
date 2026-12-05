@@ -241,8 +241,13 @@ unset TELEMETRY_FLEET_SETTINGS_URL
 printf 'PANE_URL=http://127.0.0.1:8427\n' >"$box/.env.pane"; sed -i '/^PANE_URL=/d' "$box/.env"; cat "$box/.env.pane" >>"$box/.env"
 release 1.10.0
 fleet '{"paused": true, "skip": []}'
+# A tripwire in the run user's venv: root must never run it (Errata, OPS-158: .pth files run even under -I).
+mkdir -p "$box/venv/bin"
+printf '#!/bin/sh\necho "$(id -u) $*" >>"%s/venv-ran"\nexit 0\n' "$work" >"$box/venv/bin/python"
+chmod 0755 "$box/venv/bin/python"
 run || fail "a Pane pause failed" "$(tail -n 5 "$out")"
 check "paused on Pane stops a canary" has 'autoupdate: paused: paused on Pane'
+check "the settings were read with the system Python, never the venv's" test ! -e "$work/venv-ran"
 check "it didn't move" test "$(at)" = "$start"
 check "a pause is a healthy run" hb_ok true
 mkdir -p "$work/tmpd"; TMPDIR="$work/tmpd" run >/dev/null 2>&1 || true
