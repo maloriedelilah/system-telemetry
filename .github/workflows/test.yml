@@ -63,6 +63,11 @@ jobs:
         run: |
           shellcheck --version | sed -n 2p
           shellcheck -S warning *.sh
+      - name: Every script pins the locale (OPS-168)
+        run: |
+          # Their [!-~] and [a-z] patterns mean ASCII only under LC_ALL=C; en_US.UTF-8 broke them twice.
+          missing="$(grep -Lx 'export LC_ALL=C' -- *.sh || true)"
+          if [ -n "$missing" ]; then echo "::error::no 'export LC_ALL=C' in: $missing"; exit 1; fi
       - name: Windows wrappers (update.cmd, install.cmd)
         run: |
           # One file under two names, CRLF on checkout, and nothing after bash starts but the same line

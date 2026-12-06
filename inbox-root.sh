@@ -17,6 +17,8 @@
 # here on its next update with nothing typed. Usage: inbox-root.sh <telemetry's run user>
 # Tests may set TELEMETRY_INBOX_ROOT and TELEMETRY_INBOX_STATE.
 set -euo pipefail
+# Patterns here mean ASCII; pinned as in install.sh and update.sh (Nov 13, and pane's add-access.sh, OPS-168).
+export LC_ALL=C
 
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 report() {
