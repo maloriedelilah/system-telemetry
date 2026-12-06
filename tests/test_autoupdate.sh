@@ -43,6 +43,8 @@ release 1.0.0
 export TELEMETRY_REPO="$origin" TELEMETRY_SKIP_SERVICE=1
 export TELEMETRY_STATE_DIR="$work/state" TELEMETRY_ALLOWED_SIGNERS="$work/allowed_signers"
 export TELEMETRY_UPDATER_HEARTBEAT_DIR="$work/hb" TELEMETRY_HEALTH_WAIT_S=10 TELEMETRY_HEALTH_RETRY_S=0
+# Pane's brakes (OPS-158) are off until their own section turns them on.
+export TELEMETRY_FLEET_SETTINGS_URL=""
 
 # The box: a checkout at v1.0.0, put there by update.sh itself (so it's verified and has VERSION).
 box="$work/box"
@@ -88,15 +90,16 @@ check "it says off" has 'autoupdate: off'
 check "still v1.0.0" test "$(at)" = v1.0.0
 check "the heartbeat is ok" hb_ok true
 
-echo "== autoupdate: main ring waits for PROMOTED, then for the soak"
+echo "== autoupdate: the main ring goes by age: a new tag soaks 24 h, with no PROMOTED needed (OPS-158)"
 ring
-run || fail "an unpromoted wait failed" "$(tail -n 5 "$out")"
-check "an unpromoted tag waits" has "v1.1.0 isn't in PROMOTED yet"
-check "still v1.0.0" test "$(at)" = v1.0.0
-main_file PROMOTED v1.1.0
 run || fail "a soaking wait failed" "$(tail -n 5 "$out")"
-check "a promoted tag soaks 24 h first" has 'v1.1.0 soaks until'
+check "a new tag soaks 24 h first" has 'v1.1.0 soaks until'
+check "nothing about PROMOTED" bash -c '! grep -q PROMOTED "$1"' _ "$out"
 check "still v1.0.0" test "$(at)" = v1.0.0
+main_file PROMOTED v0.0.1
+run || fail "a soaking wait failed" "$(tail -n 5 "$out")"
+check "a PROMOTED file on main is ignored" has 'v1.1.0 soaks until'
+main_file PROMOTED -
 
 echo "== autoupdate: the pause file stops every ring"
 main_file AUTOUPDATE_PAUSED
@@ -220,7 +223,87 @@ echo "== autoupdate: .env can only say canary, main or off"
 release 1.9.0
 ring; printf 'TELEMETRY_UPDATE_RING=canary; rm -rf /\n' >>"$box/.env"
 run || true
-check "a junk value counts as main (the default)" has "v1.9.0 isn't in PROMOTED yet"
+check "a junk value counts as main (the default)" has "v1.9.0 soaks until"
+
+echo "== autoupdate: Pane's brakes: paused stops every ring, skip passes a tag over (OPS-158)"
+sed -i '/^TELEMETRY_UPDATE_RING=/d' "$box/.env"; ring canary
+www="$work/www"; mkdir -p "$www/fleet"
+python3 -m http.server 8429 --bind 127.0.0.1 --directory "$www" >/dev/null 2>&1 &
+srv=$!
+trap 'kill "$srv" 2>/dev/null || true; rm -rf "$work" "$out"' EXIT
+for _ in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8429/ && break; sleep 0.1; done
+fleet() { printf '%s' "$1" >"$www/fleet/updates.json"; }
+FAKE_GOOD=v1.9.0 run || fail "bringing the canary up to date failed" "$(tail -n 8 "$out")"
+start="$(at)"
+check "the canary starts current (v1.9.0)" test "$start" = v1.9.0
+# The default is Pane's admin site (checked at the end of this section); here, a local stand-in.
+export TELEMETRY_FLEET_SETTINGS_URL="http://127.0.0.1:8429/fleet/updates.json"
+release 1.10.0
+fleet '{"paused": true, "skip": []}'
+# A tripwire in the run user's venv: root must never run it (Errata, OPS-158: .pth files run even under -I).
+mkdir -p "$box/venv/bin"
+printf '#!/bin/sh\necho "$(id -u) $*" >>"%s/venv-ran"\nexit 0\n' "$work" >"$box/venv/bin/python"
+chmod 0755 "$box/venv/bin/python"
+run || fail "a Pane pause failed" "$(tail -n 5 "$out")"
+check "paused on Pane stops a canary" has 'autoupdate: paused: paused on Pane'
+check "the settings were read with the system Python, never the venv's" test ! -e "$work/venv-ran"
+check "it didn't move" test "$(at)" = "$start"
+check "a pause is a healthy run" hb_ok true
+mkdir -p "$work/tmpd"; TMPDIR="$work/tmpd" run >/dev/null 2>&1 || true
+check "a paused run leaves no temp folder behind" test -z "$(ls -A "$work/tmpd")"
+ring
+run || true
+check "and the main ring" has 'autoupdate: paused: paused on Pane'
+ring canary
+fleet '{"paused": false, "skip": ["v1.10.0"]}'
+run || fail "a skip failed" "$(tail -n 5 "$out")"
+check "a skipped tag isn't taken" has "(v1.10.0 skipped on Pane)"
+check "it didn't move" test "$(at)" = "$start"
+release 1.11.0
+FAKE_GOOD=v1.11.0 run || fail "the next release after a skip failed" "$(tail -n 8 "$out")"
+check "the next good release is taken" has "updated: $start -> v1.11.0"
+fleet '{"paused": true, "extra": 1}'
+release 1.12.0
+FAKE_GOOD=v1.12.0 run || fail "a refused settings file stopped the update" "$(tail -n 8 "$out")"
+check "an unknown key is refused, and said" has "Pane's update settings were refused"
+check "a refused file can't pause anything: it carries on" has 'updated: v1.11.0 -> v1.12.0'
+for bad in '{"paused": "yes"}' '{"paused": true, "paused": false}' '{"skip": ["latest"]}' '[true]' 'not json'; do
+    bn=$((${bn:-0} + 1)); fleet "$bad"; release "1.13.$bn"
+    run >/dev/null 2>&1 || true
+    check "refused: $bad" has "Pane's update settings were refused"
+done
+rm -f "$www/fleet/updates.json"
+release 1.14.0
+FAKE_GOOD=v1.14.0 run || fail "no settings file stopped the update" "$(tail -n 8 "$out")"
+check "no file on Pane: it says so and carries on" has "Pane's update settings weren't read"
+check "and updates" has 'updated: .* -> v1.14.0'
+kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null || true
+release 1.15.0
+FAKE_GOOD=v1.15.0 run || fail "Pane down stopped the update" "$(tail -n 8 "$out")"
+check "Pane down: carries on by age" has 'updated: v1.14.0 -> v1.15.0'
+export TELEMETRY_FLEET_SETTINGS_URL=""
+release 1.16.0
+FAKE_GOOD=v1.16.0 run || true
+check "an empty TELEMETRY_FLEET_SETTINGS_URL doesn't read Pane at all" bash -c '! grep -q "update settings" "$1"' _ "$out"
+unset TELEMETRY_FLEET_SETTINGS_URL
+# A curl that notes the settings URL it's given and answers as if Pane can't be reached (no network here).
+realcurl="$(PATH="${PATH#"$work/bin:"}" command -v curl)"
+cat >"$work/bin/curl" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in *fleet/updates.json*) echo "\$a" >>"$work/curl-urls"; exit 7 ;; esac; done
+exec "$realcurl" "\$@"
+SH
+chmod +x "$work/bin/curl"
+release 1.17.0
+FAKE_GOOD=v1.17.0 run || true
+check "by default, a box with PANE_URL reads https://pane.soyarma.net/fleet/updates.json" grep -q 'https://pane.soyarma.net/fleet/updates.json' "$work/curl-urls"
+sed -i '/^PANE_URL=/d' "$box/.env"
+release 1.18.0
+: >"$work/curl-urls"; FAKE_GOOD=v1.18.0 run || true
+check "a box with Pane off (no PANE_URL) doesn't read Pane" bash -c '! grep -q "pane.soyarma.net" "$1"' _ "$work/curl-urls"
+printf 'PANE_URL=http://pane:8427\n' >>"$box/.env"
+rm -f "$work/bin/curl"
+export TELEMETRY_FLEET_SETTINGS_URL=""
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "AUTOUPDATE CHECKS FAILED: $FAILS of $((CHECKS + FAILS))"; exit 1; fi

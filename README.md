@@ -167,24 +167,38 @@ later. It's changed by PR like any code, and reaches a box's trusted copy only t
 trusted `allowed_signers`, and a timer (`telemetry-autoupdate.timer`) or a SYSTEM scheduled task
 (`system-telemetry-autoupdate`) runs it about hourly. Set a box's ring with `--ring` on install.sh
 (either mode); a rerun without it keeps the ring `.env` already has. Living outside the checkout means a broken release can't
-break the thing that rolls it back. Each run:
+break the thing that rolls it back. Each finish puts the new release's copy there (only where one is installed,
+only if it parses, by rename), so the updater moves with the fleet. Each run:
 
 1. reads the ring from `.env`: `TELEMETRY_UPDATE_RING=canary|main|off` (default `main`);
-2. reads main's tip: an `AUTOUPDATE_PAUSED` file there stops every box, canaries too; `PROMOTED`
-   lists the tags the main ring may take, one per line;
-3. picks the newest release above the installed one that isn't on the box's bad list;
-4. main ring: only a tag in `PROMOTED`, and only 24 h after the box first saw it; canary: at once;
-5. runs telemetry once as a baseline (an unhealthy box isn't updated);
-6. runs `update.sh --auto <tag>`, so every signature, moved-tag and on-main check applies;
-7. checks the new run: it succeeds, prints `telemetry <tag>`, and pushes no fewer lines than the
+2. reads main's tip: an `AUTOUPDATE_PAUSED` file there stops every box, canaries too;
+3. reads Pane's fleet settings (below): `paused` stops every box, and `skip` passes tags over;
+4. picks the newest release above the installed one that isn't skipped or on the box's bad list;
+5. main ring: 24 h after the box first saw the tag; canary: at once;
+6. runs telemetry once as a baseline (an unhealthy box isn't updated);
+7. runs `update.sh --auto <tag>`, so every signature, moved-tag and on-main check applies;
+8. checks the new run: it succeeds, prints `telemetry <tag>`, and pushes no fewer lines than the
    baseline (after the version line), with one retry a minute later. On Windows the check is one
    telemetry cycle run in the foreground (`python -m telemetry --once`) as SYSTEM, not the service's log;
-8. if not, checks the previous tag back out and runs *that* release's own finish, and skips the bad
+9. if not, checks the previous tag back out and runs *that* release's own finish, and skips the bad
    tag until a newer one appears;
-9. writes the `telemetry-update` heartbeat, which Pane shows with the others: not ok after a
+10. writes the `telemetry-update` heartbeat, which Pane shows with the others: not ok after a
    failure or rollback, and late when the updater stops running.
 
-Promoting a release past the canaries is a one-line PR adding its tag to `PROMOTED`.
+**Pane's fleet settings** (OPS-158) are live: changing them needs no PR, release or deploy. Pane serves them
+from its admin site, and every box with `PANE_URL` set reads
+`https://pane.soyarma.net/fleet/updates.json` (a name for pane's tailnet address, OPS-165):
+
+```json
+{"paused": false, "skip": ["v1.12.2"]}
+```
+
+The file can only hold back updates, never pick one: every release still has to pass the signature,
+moved-tag and on-main checks. A file that isn't exactly that shape (unknown or repeated keys, a
+`paused` that isn't true or false, more than 64 tags, a tag that isn't `vX.Y.Z`) is refused and said
+in the log, and the run carries on by age. So does a run that can't reach Pane, so a Pane outage never
+freezes the fleet. `TELEMETRY_FLEET_SETTINGS_URL` overrides the address; set but empty, the box
+doesn't read Pane at all. `PROMOTED` on main is no longer read.
 
 **Turning it on, once per box** (the release that adds the updater, then the installer, by hand):
 
@@ -218,7 +232,7 @@ update.sh           move to the newest signed release tag (deploy key) + deps + 
 release.sh          maintainer: sign and push the tag vX.Y.Z on main, publish the release
 allowed_signers     the keys whose release tags boxes install (OPS-75)
 requirements.lock   exact pins + sha256 of every file; what finish installs (tools/lock.py writes it)
-autoupdate.sh       the unattended updater: rings, PROMOTED, health check, rollback (OPS-75)
+autoupdate.sh       the unattended updater: rings, Pane's fleet settings, health check, rollback (OPS-75, OPS-158)
 inbox-root.sh       makes or puts back the site-inbox drop folder (install + every update, OPS-154)
 sites.txt           the public sites pane probes (TELEMETRY_SITES=1)
 .env.example        config schema reference (the installer writes the real .env)

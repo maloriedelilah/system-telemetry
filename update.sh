@@ -104,10 +104,36 @@ gx() { git "${GITC[@]}" "$@"; }
 g() { git "${GITC[@]}" -C "$INSTALL_DIR" "$@"; }
 
 # --- finish: runs as the NEW update.sh, after the checkout ------------------
+# The self-updater lives outside the checkout (OPS-75), where install.sh put it, and nothing refreshed
+# it, so every box kept the updater from its last install (OPS-158). Each finish now puts this
+# release's copy there: only where one is installed already, only a copy that parses, and by rename,
+# so an updater that's running this finish keeps reading the file it started with. Never fatal.
+refresh_updater() {
+    local tag="$1" src="$INSTALL_DIR/autoupdate.sh" dst tmp
+    if [[ "$OS" == linux ]]; then dst="${TELEMETRY_SBIN:-/usr/local/sbin}/telemetry-autoupdate"
+    else dst="${TELEMETRY_UPDATER_BIN:-/c/ProgramData/telemetry/secrets/bin/autoupdate.sh}"; fi
+    [[ -f "$src" && -f "$dst" && ! -L "$dst" ]] || return 0
+    cmp -s "$src" "$dst" && return 0
+    if ! bash -n "$src" 2>/dev/null; then
+        say "$tag's autoupdate.sh doesn't parse; the installed self-updater is left as it is."
+        return 0
+    fi
+    tmp="$(dirname "$dst")/.telemetry-autoupdate.new.$$"
+    if cp -f "$src" "$tmp" && chmod 0755 "$tmp" \
+       && { [[ "$OS" != linux || "$(id -u)" != 0 ]] || chown root:root "$tmp"; } && mv -f "$tmp" "$dst"; then
+        say "Self-updater refreshed from $tag."
+    else
+        rm -f "$tmp"
+        say "The self-updater wasn't refreshed (above); the installed one keeps working, and the next update tries again."
+    fi
+    return 0
+}
+
 finish() {
     local tag="$1" py owner
     # The release this checkout runs, for telemetry's start-up line and the self-updater (OPS-75).
     printf '%s\n' "$tag" >"$INSTALL_DIR/VERSION.tmp" && mv -f "$INSTALL_DIR/VERSION.tmp" "$INSTALL_DIR/VERSION"
+    refresh_updater "$tag"
     SO_FAR="checked out $tag; the deps and the service aren't refreshed yet"
     NEXT_ON_ERR="fix the cause, then run ./update.sh again: it finishes $tag (it knows the last finish didn't complete)."
     if [[ "${TELEMETRY_SKIP_SERVICE:-0}" == 1 ]]; then
