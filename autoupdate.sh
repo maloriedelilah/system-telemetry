@@ -14,7 +14,8 @@
 #      update, never start one, and Pane unreachable or no file means carry on by age.
 #      (AUTOUPDATE_PAUSED on main still stops every box too, until OPS-160 removes it.)
 #   3. picks the newest vX.Y.Z above the installed one that isn't skipped or on this box's bad list
-#   4. main ring: once SOAK_S (24 h) has passed since this box first saw it; canary: at once
+#   4. main ring: the newest release this box first saw SOAK_S (24 h) ago or more, whatever newer tags
+#      exist, so frequent releases can't keep it waiting (Malorie, Dec 6); canary: the newest, at once
 #   5. baseline: one telemetry run now, to know the box is healthy and how many lines it pushes
 #   6. update.sh --auto <tag>  (signature, moved-tag and on-main checks all happen there)
 #   7. health: the run succeeds, says "telemetry <tag>", and pushes no fewer lines than the baseline
@@ -201,8 +202,8 @@ if ! tags="$(gx ls-remote --tags --refs "$REPO_URL" 'v*' 2>"$tmp/err")"; then
     finish_run failed false "could not list the releases: $(tr '\n' ' ' <"$tmp/err" | cut -c1-200)"
 fi
 touch "$STATE_DIR/bad" "$STATE_DIR/runner-seen"
-candidate="" skipped=""
-best="$(verkey "$current")"
+candidate="" skipped="" ripening="" ripening_seen=0
+best="$(verkey "$current")" ripening_best="$best"
 while read -r t; do
     [[ "$t" =~ $VER_RE ]] || continue
     # First sight of every newer tag is recorded, so the soak counts from when this box saw it.
@@ -213,17 +214,23 @@ while read -r t; do
         [[ "$k" > "$best" ]] && skipped="${skipped:+$skipped, }$t"
         continue
     fi
+    # The main ring goes by age (OPS-158): a tag it hasn't had SOAK_S yet is noted, never waited on, so
+    # an older release that has soaked is still taken (Malorie, Dec 6).
+    if [[ "$ring" == main ]]; then
+        seen="$(awk -v t="$t" '$1 == t { print $2; exit }' "$STATE_DIR/runner-seen")"
+        if (( $(now) - seen < SOAK_S )); then
+            [[ "$k" > "$ripening_best" ]] && { ripening_best="$k"; ripening="$t"; ripening_seen="$seen"; }
+            continue
+        fi
+    fi
     [[ "$k" > "$best" ]] && { best="$k"; candidate="$t"; }
 done < <(printf '%s\n' "$tags" | awk '$2 ~ /^refs\/tags\/v[0-9]/ { sub(/^refs\/tags\//, "", $2); print $2 }')
-[[ -n "$candidate" ]] || finish_run current true "at $current, the newest release this box takes${skipped:+ ($skipped skipped on Pane)}"
-
-# The main ring goes by age (OPS-158): no list to promote to, only the soak.
-if [[ "$ring" == main ]]; then
-    seen="$(awk -v t="$candidate" '$1 == t { print $2; exit }' "$STATE_DIR/runner-seen")"
-    if (( $(now) - seen < SOAK_S )); then
-        finish_run waiting true "$candidate soaks until $(date -u -d "@$((seen + SOAK_S))" +%Y-%m-%dT%H:%MZ 2>/dev/null || echo "$((seen + SOAK_S))"); staying at $current"
-    fi
+soaks_until() { date -u -d "@$(($1 + SOAK_S))" +%Y-%m-%dT%H:%MZ 2>/dev/null || echo "$(($1 + SOAK_S))"; }
+if [[ -z "$candidate" ]]; then
+    [[ -n "$ripening" ]] && finish_run waiting true "$ripening soaks until $(soaks_until "$ripening_seen"); staying at $current${skipped:+ ($skipped skipped on Pane)}"
+    finish_run current true "at $current, the newest release this box takes${skipped:+ ($skipped skipped on Pane)}"
 fi
+[[ -n "$ripening" && "$ripening_best" > "$best" ]] && log "$ripening soaks until $(soaks_until "$ripening_seen"); taking $candidate, which has soaked, meanwhile"
 
 # --- health: one telemetry run, its exit, its version line and its line count ---------------
 # Prints the number of lines pushed; fails when the run didn't succeed or wasn't $1 (an empty $1
