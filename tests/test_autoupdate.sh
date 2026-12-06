@@ -122,10 +122,24 @@ check "the heartbeat file has telemetry's shape" grep -q '"check": "telemetry-up
 run || fail "a current run failed" "$(tail -n 5 "$out")"
 check "then it's current" has 'autoupdate: current: at v1.1.0'
 
+echo "== autoupdate: the main ring takes the newest release that has soaked, whatever is newer (Malorie, Dec 6)"
+release 1.1.5
+run || fail "a soaking wait failed" "$(tail -n 5 "$out")"
+check "v1.1.5 soaks first" has 'v1.1.5 soaks until'
+# 25 h pass for v1.1.5; then v1.1.7 is tagged, newer but just seen.
+awk -v t=v1.1.5 -v at="$(( $(date +%s) - 90000 ))" '$1 == t { $2 = at } { print }' "$work/state/runner-seen" >"$work/rs" && mv "$work/rs" "$work/state/runner-seen"
+release 1.1.7
+FAKE_GOOD=v1.1.5 run || fail "taking the soaked release failed" "$(tail -n 8 "$out")"
+check "a newer tag doesn't hold back one that has soaked" has 'updated: v1.1.0 -> v1.1.5'
+check "and the newer one is named as still soaking" has 'v1.1.7 soaks until .*taking v1.1.5'
+check "at v1.1.5" test "$(at)" = v1.1.5
+run || fail "a soaking wait failed" "$(tail -n 5 "$out")"
+check "then it waits for v1.1.7 by its own clock" has 'autoupdate: waiting: v1.1.7 soaks until'
+
 echo "== autoupdate: a canary takes a release at once, no PROMOTED needed"
 ring canary; release 1.2.0
 FAKE_GOOD=v1.2.0 run || fail "the canary update failed" "$(tail -n 8 "$out")"
-check "the canary updated" has 'updated: v1.1.0 -> v1.2.0'
+check "the canary updated" has 'updated: v1.1.5 -> v1.2.0'
 check "at v1.2.0" test "$(at)" = v1.2.0
 
 echo "== autoupdate: a release that pushes fewer lines is rolled back with the old finish"
