@@ -64,12 +64,12 @@ mkdir -p "$work/bin"
 cat >"$work/bin/systemctl" <<'EOF'
 #!/bin/bash
 v="$(cat "$TELEMETRY_DIR/VERSION" 2>/dev/null || echo unknown)"
-lines="${FAKE_LINES:-9}"; result="${FAKE_RESULT:-success}"
+lines="${FAKE_LINES:-9}"; result="${FAKE_RESULT:-success}"; skips="${FAKE_SKIPS:-}"
 if [ "$v" != v1.0.0 ] && [ "$v" != "${FAKE_GOOD:-v1.0.0}" ]; then
-    lines="${FAKE_NEW_LINES:-$lines}"; result="${FAKE_NEW_RESULT:-$result}"
+    lines="${FAKE_NEW_LINES:-$lines}"; result="${FAKE_NEW_RESULT:-$result}"; skips="${FAKE_NEW_SKIPS-$skips}"
 fi
 case "$1" in
-    start) printf 'telemetry %s\nPane: pushed %s lines for box (204)\n' "$v" "$lines" >"$FAKE_JOURNAL"
+    start) printf 'telemetry %s\nPane: pushed %s lines for box (204)%s\n' "$v" "$lines" "${skips:+; left out on purpose: $skips}" >"$FAKE_JOURNAL"
            printf '%s\n' "$result" >"$FAKE_JOURNAL.result" ;;
     show)  cat "$FAKE_JOURNAL.result" 2>/dev/null || echo success ;;
 esac
@@ -80,6 +80,7 @@ cat >"$work/bin/journalctl" <<'EOF'
 cat "$FAKE_JOURNAL" 2>/dev/null
 EOF
 chmod +x "$work/bin/systemctl" "$work/bin/journalctl"
+cp "$work/bin/systemctl" "$work/systemctl.std"   # sections that swap in their own fake put this one back
 export PATH="$work/bin:$PATH" FAKE_JOURNAL="$work/journal"
 run() { bash "$SRC/autoupdate.sh" >"$out" 2>&1; }
 
@@ -318,6 +319,49 @@ check "a box with Pane off (no PANE_URL) doesn't read Pane" bash -c '! grep -q "
 printf 'PANE_URL=http://pane:8427\n' >>"$box/.env"
 rm -f "$work/bin/curl"
 export TELEMETRY_FLEET_SETTINGS_URL=""
+
+echo "== autoupdate: lines a release leaves out on purpose (OPS-174)"
+# The eight cloud boxes, Dec 6: v1.12.4 stopped sending one line per virtual disk on purpose, and the old rule
+# ("fewer lines than before") rolled it back. A release now says what it leaves out, by reason; the updater
+# counts that against the baseline's own count, ignores reasons it doesn't know, and refuses a release that
+# declares more than half the baseline as skipped.
+cp "$work/systemctl.std" "$work/bin/systemctl"   # the L3 section's blip fake is still in place
+ring canary
+cur="$(at)"
+release 1.19.0
+FAKE_GOOD=$cur FAKE_NEW_LINES=8 run && fail "an undeclared drop was kept" "" || CHECKS=$((CHECKS + 1))
+check "one line fewer, said nowhere: rolled back" has 'v1.19.0 was unhealthy (it pushed 8 lines, fewer than the 9 before)'
+release 1.20.0
+FAKE_GOOD=$cur FAKE_NEW_LINES=8 FAKE_NEW_SKIPS="vdisk=1 wsl=0" run || fail "a declared drop was rolled back" "$(tail -n 5 "$out")"
+check "the same drop, declared, from an old-form baseline: updated" has "updated: $cur -> v1.20.0 (8 lines, 1 more left out on purpose; baseline 9)"
+check "at v1.20.0" test "$(at)" = v1.20.0
+release 1.21.0
+FAKE_GOOD=v1.20.0 FAKE_LINES=8 FAKE_SKIPS="vdisk=1 wsl=0" FAKE_NEW_LINES=7 FAKE_NEW_SKIPS="vdisk=1 wsl=0" run \
+    && fail "a real loss behind a stale skip count was kept" "" || CHECKS=$((CHECKS + 1))
+check "new form to new form, the same skip and one more line gone: rolled back (no stale credit)" \
+    has 'v1.21.0 was unhealthy (it pushed 7 lines, fewer than the 8 before)'
+release 1.22.0
+FAKE_GOOD=v1.20.0 FAKE_LINES=8 FAKE_SKIPS="vdisk=1 wsl=0" FAKE_NEW_LINES=7 FAKE_NEW_SKIPS="vdisk=1 wsl=0 mystery=1" run \
+    && fail "an unknown reason counted" "" || CHECKS=$((CHECKS + 1))
+check "a reason the updater doesn't know counts as nothing" has 'v1.22.0 was unhealthy (it pushed 7 lines, fewer than the 8 before)'
+release 1.23.0
+FAKE_GOOD=v1.20.0 FAKE_LINES=8 FAKE_SKIPS="vdisk=1 wsl=0" FAKE_NEW_LINES=7 FAKE_NEW_SKIPS="vdisk=x wsl=-1 vdisk" run \
+    && fail "a malformed count counted" "" || CHECKS=$((CHECKS + 1))
+check "malformed counts count as nothing" has 'v1.23.0 was unhealthy (it pushed 7 lines, fewer than the 8 before)'
+release 1.24.0
+FAKE_GOOD=v1.20.0 FAKE_LINES=8 FAKE_SKIPS="vdisk=1 wsl=0" FAKE_NEW_LINES=3 FAKE_NEW_SKIPS="vdisk=6 wsl=0" run \
+    && fail "a gutted release was waved through" "" || CHECKS=$((CHECKS + 1))
+check "declaring over half the baseline as skipped: rolled back as suspect" \
+    has 'v1.24.0 was unhealthy (it declared 5 more lines left out on purpose, over half the 8 before (suspect))'
+release 1.25.0
+FAKE_GOOD=v1.20.0 FAKE_LINES=8 FAKE_SKIPS="vdisk=1 wsl=0" FAKE_NEW_LINES=6 FAKE_NEW_SKIPS="vdisk=1 wsl=2" run \
+    || fail "a further declared skip was rolled back" "$(tail -n 5 "$out")"
+check "new form to new form, two more declared: updated" has 'updated: v1.20.0 -> v1.25.0 (6 lines, 2 more left out on purpose; baseline 8)'
+release 1.26.0
+FAKE_GOOD=v1.25.0 FAKE_LINES=6 FAKE_SKIPS="vdisk=1 wsl=2" FAKE_NEW_LINES=7 FAKE_NEW_SKIPS="vdisk=1 wsl=0" run \
+    && fail "a release that stopped skipping but didn't send the lines was kept" "" || CHECKS=$((CHECKS + 1))
+check "a release that stops skipping must send those lines back" \
+    has 'v1.26.0 was unhealthy (it pushed 7 lines, fewer than the 6 before)'
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "AUTOUPDATE CHECKS FAILED: $FAILS of $((CHECKS + FAILS))"; exit 1; fi

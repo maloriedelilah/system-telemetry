@@ -125,6 +125,26 @@ check("TELEMETRY_BLOCKDEV=all keeps the virtual disks", [x["device"] for x in d]
 check("TELEMETRY_BLOCKDEV=none sends no disk", storage.devices(VSYS, "none") == [])
 check("read() passes the mode on", storage.read([os.path.join(TMP, "nope")], VSYS, resolve, blockdev="none")["devices"] == [])
 check("a disk with no vendor or model file is a real one (the earlier fakes)", storage.is_virtual(SYS, "sda") is False)
+# What's left out on purpose is kept, in the same shape, for the updater's health check (OPS-174).
+sk = {}
+storage.devices(VSYS, skipped=sk)
+check("auto records the virtual disks it left out, with their counts",
+      sk == {"vdisk": [{"device": "sda", "io_errors": 0x231}, {"device": "sdb", "io_errors": 2},
+                       {"device": "sdc", "io_errors": 3}, {"device": "sde", "io_errors": 5}]}, sk)
+for mode in ("all", "none"):
+    sk = {}
+    storage.devices(VSYS, mode, skipped=sk)
+    check("%s leaves nothing out on purpose (the box's own setting, the same before and after)" % mode,
+          sk.get("vdisk", []) == [], sk)
+os.makedirs(os.path.join(VSYS, "block/sdz/device"), exist_ok=True)
+write(os.path.join(VSYS, "block/sdz/device/vendor"), "QEMU    \n")      # virtual, but no counter: it'd send nothing
+sk = {}
+storage.devices(VSYS, skipped=sk)
+check("a virtual disk with no counter isn't counted (it would have sent no line)",
+      "sdz" not in [x["device"] for x in sk["vdisk"]], sk)
+check("read() returns them under left_out",
+      [x["device"] for x in storage.read([os.path.join(TMP, "nope")], VSYS, resolve)["left_out"]["vdisk"]]
+      == ["sda", "sdb", "sdc", "sde"])
 
 # WSL (silverpancake, Dec 3): its own system images are mounted read-only from real /dev disks.
 WSLT = write(os.path.join(TMP, "mounts-wsl"), "\n".join([
@@ -141,6 +161,14 @@ WSLT = write(os.path.join(TMP, "mounts-wsl"), "\n".join([
 m = storage.mounts(WSLT, SYS, resolve, wsl=True)
 check("under WSL its system images are skipped, and a real read-only disk still reads 1",
       [(x["mount"], x["readonly"]) for x in m] == [("/", 0), ("/srv/data", 1)], m)
+sk = {}
+storage.mounts(WSLT, SYS, resolve, wsl=True, skipped=sk)
+check("the WSL system mounts it skipped are recorded (only the ones that were real filesystems)",
+      [x["mount"] for x in sk["wsl"]] == ["/usr/src/linux-headers-6.18.58.1-microsoft-standard-WSL2", "/mnt/wslg/distro",
+                                          "/usr/lib/modules/6.18.58.1-microsoft-standard-WSL2"], sk)
+sk = {}
+storage.mounts(WSLT, SYS, resolve, wsl=False, skipped=sk)
+check("off WSL nothing is left out", sk == {"wsl": []}, sk)
 m = storage.mounts(WSLT, SYS, resolve, wsl=False)
 check("off WSL the same paths are ordinary filesystems (the skip is WSL-only)",
       "/mnt/wslg/distro" in [x["mount"] for x in m], m)
@@ -160,7 +188,7 @@ os.environ.pop("TELEMETRY_BLOCKDEV", None)
 importlib.reload(config)
 
 r = storage.read([os.path.join(TMP, "nope")], os.path.join(TMP, "nosys"), resolve)
-check("read() on a bare box gives empty lists", r == {"mounts": [], "devices": []}, r)
+check("read() on a bare box gives empty lists", r == {"mounts": [], "devices": [], "left_out": {"vdisk": [], "wsl": []}}, r)
 
 
 def boom(*a, **k):

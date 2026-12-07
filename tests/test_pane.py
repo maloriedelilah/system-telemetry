@@ -261,6 +261,45 @@ def test_push_ok_sends_path_header_body():
         p.stop()
 
 
+def test_push_reports_what_was_left_out_on_purpose():
+    """OPS-174: the updater reads '; left out on purpose: vdisk=N wsl=N' after the push line. The line's first
+    part is unchanged, so an older updater (awk's third word) still reads the count."""
+    p = Pane()
+    try:
+        setup(p.url)
+        with Capture() as c:
+            assert pane.push(["telemetry up=1,gpus=0"], left_out={"vdisk": 1, "wsl": 0, "other": 9}) is True
+        line = c.out.getvalue().strip()
+        assert line == "Pane: pushed 1 lines for slimridge (204); left out on purpose: vdisk=1 wsl=0", line
+        assert line.split()[2] == "1", line
+        with Capture() as c:
+            pane.push(["telemetry up=1,gpus=0"], left_out={})
+        assert c.out.getvalue().strip().endswith("; left out on purpose: vdisk=0 wsl=0"), c.out.getvalue()
+    finally:
+        p.stop()
+
+
+def test_left_out_counts_the_lines_storage_lines_would_make():
+    reading = {"mounts": [], "devices": [],
+               "left_out": {"vdisk": [{"device": "sda", "io_errors": 561}, {"device": "sdb", "io_errors": 2}],
+                            "wsl": [{"mount": "/mnt/wslg/distro", "readonly": 1, "errors": 0},
+                                    {"mount": "/usr/lib/wsl/x", "readonly": 1, "errors": None}]}}
+    assert pane.left_out(reading) == {"vdisk": 2, "wsl": 2}, pane.left_out(reading)
+    sk = reading["left_out"]
+    assert pane.left_out(reading)["vdisk"] == len(pane.storage_lines({"devices": sk["vdisk"]}))
+    assert pane.left_out(reading)["wsl"] == len(pane.storage_lines({"mounts": sk["wsl"]}))
+    assert pane.left_out(None) == {"vdisk": 0, "wsl": 0}
+    assert pane.left_out({"mounts": [], "devices": []}) == {"vdisk": 0, "wsl": 0}    # an older reading's shape
+    assert tuple(pane.LEFT_OUT_REASONS) == ("vdisk", "wsl")
+
+
+def test_left_out_reasons_match_the_updater():
+    """The updater counts only the reasons in its KNOWN_SKIPS; telemetry logs LEFT_OUT_REASONS. They move together."""
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "autoupdate.sh")).read()
+    m = re.search(r"^KNOWN_SKIPS=\(([^)]*)\)", src, re.M)
+    assert m and tuple(m.group(1).split()) == tuple(pane.LEFT_OUT_REASONS), (m and m.group(1), pane.LEFT_OUT_REASONS)
+
+
 def test_push_200_is_ok_too():
     p = Pane(respond(200))
     try:
@@ -527,7 +566,8 @@ def test_run_once_both_ok():
             assert main.run_once() is True
         assert len(p.requests) == 1 and FakeMQTT.published > 0
         out = c.out.getvalue().splitlines()
-        assert out[0] == "Pane: pushed 14 lines for slimridge (204)", out    # Pane first; 6 + 1 fs + 1 version + 6 telemetry_sends
+        # Pane first; 6 + 1 fs + 1 version + 6 telemetry_sends; then what was left out on purpose (OPS-174)
+        assert out[0] == "Pane: pushed 14 lines for slimridge (204); left out on purpose: vdisk=0 wsl=0", out
         assert out[1].startswith("Published 1 GPU(s) + host stats for slimridge:"), out
     finally:
         p.stop()
