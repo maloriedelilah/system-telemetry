@@ -51,6 +51,10 @@ KEY="${TELEMETRY_DEPLOY_KEY:-$DEFAULT_KEY}"
 SOAK_S="${TELEMETRY_SOAK_S:-86400}"
 HEALTH_WAIT_S="${TELEMETRY_HEALTH_WAIT_S:-180}"
 RETRY_S="${TELEMETRY_HEALTH_RETRY_S:-60}"
+# Lines a release may leave out on purpose, by reason (OPS-174). Telemetry counts them where it skips and
+# logs "; left out on purpose: vdisk=1 wsl=0" after its push line. Only these reasons count: one this
+# updater doesn't know adds nothing (fail closed). A new kind of skip is added here and in telemetry together.
+KNOWN_SKIPS=(vdisk wsl)
 SERVICE_NAME="system-telemetry"
 PERIOD_S=7200   # the heartbeat is late when no run has finished in 2 h (the timer runs hourly)
 # GitHub's published ed25519 host key (api.github.com/meta), as update.sh pins it.
@@ -233,10 +237,10 @@ fi
 [[ -n "$ripening" && "$ripening_best" > "$best" ]] && log "$ripening soaks until $(soaks_until "$ripening_seen"); taking $candidate, which has soaked, meanwhile"
 
 # --- health: one telemetry run, its exit, its version line and its line count ---------------
-# Prints the number of lines pushed; fails when the run didn't succeed or wasn't $1 (an empty $1
-# skips the version check).
+# Prints "<lines pushed> <lines left out on purpose>"; fails when the run didn't succeed or wasn't $1 (an
+# empty $1 skips the version check). A release from before OPS-174 says nothing about skips: 0.
 health() {   # want_version
-    local want="$1" out res n
+    local want="$1" out res n line skipped
     if [[ "$OS" == linux ]]; then
         local since; since="$(date '+%Y-%m-%d %H:%M:%S')"
         sleep 1
@@ -259,9 +263,21 @@ health() {   # want_version
     fi
     # Only push lines after the version line count: an earlier run's line can't stand in (Errata L1).
     if [[ -n "$want" ]]; then out="$(awk -v v="telemetry $want" 'f; $0 == v { f = 1 }' <<<"$out")"; fi
-    n="$(grep -E '^Pane: pushed [0-9]+ lines' <<<"$out" | tail -n 1 | awk '{ print $3 }')"
+    line="$(grep -E '^Pane: pushed [0-9]+ lines' <<<"$out" | tail -n 1)"
+    n="$(awk '{ print $3 }' <<<"$line")"
     [[ -n "$n" ]] || { echo "the run pushed nothing to Pane"; return 1; }
-    echo "$n"
+    skipped=0
+    if [[ "$line" == *"; left out on purpose: "* ]]; then
+        local pair k v known
+        for pair in ${line##*; left out on purpose: }; do
+            k="${pair%%=*}"; v="${pair#*=}"
+            [[ "$pair" == *=* && "$v" =~ ^[0-9]{1,6}$ ]] || continue
+            for known in "${KNOWN_SKIPS[@]}"; do
+                [[ "$k" == "$known" ]] && skipped=$((skipped + 10#$v))
+            done
+        done
+    fi
+    echo "$n $skipped"
 }
 
 # Baseline first: an unhealthy box isn't updated (nothing to compare with), and the count it pushes
@@ -274,9 +290,10 @@ if [[ -f "$INSTALL_DIR/VERSION" && "$(cat "$INSTALL_DIR/VERSION")" != "$current"
     rm -f "$INSTALL_DIR/VERSION"
 fi
 [[ -f "$INSTALL_DIR/VERSION" ]] || base_want=""
-if ! base="$(health "$base_want")"; then
-    finish_run waiting false "the box isn't healthy before updating ($base); staying at $current"
+if ! base_h="$(health "$base_want")"; then
+    finish_run waiting false "the box isn't healthy before updating ($base_h); staying at $current"
 fi
+read -r base base_skipped <<<"$base_h"
 
 log "updating $current -> $candidate (ring $ring, baseline $base lines)"
 upd_failed=""
@@ -300,13 +317,26 @@ fi
 reason="$upd_failed"
 for attempt in 1 2; do
     [[ -z "$upd_failed" ]] || break
-    if after="$(health "$candidate")"; then
-        if (( after >= base )); then
+    if after_h="$(health "$candidate")"; then
+        read -r after after_skipped <<<"$after_h"
+        # Lines the new release leaves out on purpose that the old one didn't (OPS-174, Errata): counted
+        # against the baseline's own skips, so a box already leaving one out can't lose a real line on
+        # that stale count. A release that declares more than half the baseline as skipped is suspect.
+        declared=$((after_skipped - base_skipped))
+        if (( declared * 2 > base )); then
+            reason="it declared $declared more lines left out on purpose, over half the $base before (suspect)"
+        elif (( after + declared >= base )); then
+            if (( declared > 0 )); then
+                finish_run updated true "$current -> $candidate ($after lines, $declared more left out on purpose; baseline $base)"
+            fi
             finish_run updated true "$current -> $candidate ($after lines, baseline $base)"
+        elif (( declared > 0 )); then
+            reason="it pushed $after lines and declared $declared more left out on purpose, fewer than the $base before"
+        else
+            reason="it pushed $after lines, fewer than the $base before"
         fi
-        reason="it pushed $after lines, fewer than the $base before"
     else
-        reason="$after"
+        reason="$after_h"
     fi
     if [[ "$attempt" == 1 ]]; then
         log "the check after $candidate failed ($reason); checking again in ${RETRY_S}s"

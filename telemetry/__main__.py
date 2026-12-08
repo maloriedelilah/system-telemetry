@@ -210,7 +210,8 @@ def run_once():
                                + pane.db_lines(pg)
                                + pane.storage_lines(store)
                                + pane.version_lines(config.VERSION, config.UPDATE_RING, config.VERSION_NUM)
-                               + pane.sends_lines(sending_kinds(folders)))
+                               + pane.sends_lines(sending_kinds(folders)),
+                               left_out=pane.left_out(store))
             results.append(pushed)
             if pushed and box and box["taken"]:
                 inbox.commit(box["taken"])

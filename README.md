@@ -179,8 +179,13 @@ only if it parses, by rename), so the updater moves with the fleet. Each run:
 6. runs telemetry once as a baseline (an unhealthy box isn't updated);
 7. runs `update.sh --auto <tag>`, so every signature, moved-tag and on-main check applies;
 8. checks the new run: it succeeds, prints `telemetry <tag>`, and pushes no fewer lines than the
-   baseline (after the version line), with one retry a minute later. On Windows the check is one
-   telemetry cycle run in the foreground (`python -m telemetry --once`) as SYSTEM, not the service's log;
+   baseline (after the version line), with one retry a minute later. Lines a release leaves out on purpose
+   don't count against it (OPS-174): telemetry logs them per reason after its push line
+   (`; left out on purpose: vdisk=1 wsl=0`), and the check compares `pushed + (left out now − left out
+   before)` with the baseline. Only reasons in the updater's `KNOWN_SKIPS` count (a test keeps it equal to
+   telemetry's `LEFT_OUT_REASONS`), and a release declaring more than half the baseline as newly left out
+   is rolled back as suspect. On Windows the check is one telemetry cycle run in the foreground
+   (`python -m telemetry --once`) as SYSTEM, not the service's log;
 9. if not, checks the previous tag back out and runs *that* release's own finish, and skips the bad
    tag until a newer one appears;
 10. writes the `telemetry-update` heartbeat, which Pane shows with the others: not ok after a

@@ -91,10 +91,11 @@ def _read_int(path, base=10):
 MOUNT_TABLES = ("/proc/1/mounts", "/proc/self/mounts")
 
 
-def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath, wsl=None):
+def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath, wsl=None, skipped=None):
     """The real filesystems: [{"mount", "readonly", "errors"}], one per mount point, in table order.
     mounts_path is a path or a list of them; the first one that can be read is used. wsl=None finds
-    out from the kernel."""
+    out from the kernel. skipped, a dict, gets the WSL system mounts left out on purpose under "wsl", in the
+    same shape, so the lines they'd have made can be counted (OPS-174)."""
     if wsl is None:
         wsl = is_wsl()
     rows = None
@@ -107,7 +108,7 @@ def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath, 
             continue
     if rows is None:
         return []
-    found = {}
+    found, wsl_skipped = {}, {}
     for row in rows:
         parts = row.split()
         if len(parts) < 4:
@@ -119,20 +120,26 @@ def mounts(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath, 
             continue
         if device.startswith("/dev/loop"):
             continue
-        if wsl and _WSL_SYSTEM.match(mount):
-            continue
         errors = None
         if fstype == "ext4":
             errors = _read_int(os.path.join(sys_root, "fs", "ext4", os.path.basename(resolve(device)), "errors_count"))
+        row_out = {"mount": mount, "readonly": 1 if "ro" in options.split(",") else 0, "errors": errors}
+        if wsl and _WSL_SYSTEM.match(mount):
+            wsl_skipped[mount] = row_out
+            continue
         # A later line for the same mount point is what's mounted there now (it covers the earlier one).
         found.pop(mount, None)
-        found[mount] = {"mount": mount, "readonly": 1 if "ro" in options.split(",") else 0, "errors": errors}
+        found[mount] = row_out
+    if skipped is not None:
+        skipped["wsl"] = list(wsl_skipped.values())
     return list(found.values())[:MAX_MOUNTS]
 
 
-def devices(sys_root="/sys", mode="auto"):
+def devices(sys_root="/sys", mode="auto", skipped=None):
     """Disks with a failed-command counter: [{"device", "io_errors"}], sorted by name. mode is
-    TELEMETRY_BLOCKDEV: auto skips virtual disks, all keeps them, none sends no disk."""
+    TELEMETRY_BLOCKDEV: auto skips virtual disks, all keeps them, none sends no disk. skipped, a dict, gets
+    the virtual disks auto left out under "vdisk", in the same shape (OPS-174). none isn't counted: that's
+    the box's own setting, the same before and after an update."""
     if mode == "none":
         return []
     block = os.path.join(sys_root, "block")
@@ -140,29 +147,34 @@ def devices(sys_root="/sys", mode="auto"):
         names = sorted(os.listdir(block))
     except OSError:
         return []
-    out = []
+    out, vdisk = [], []
     for name in names:
         if _NOT_DISKS.match(name):
             continue
-        if mode != "all" and is_virtual(sys_root, name):
-            continue
         n = _read_int(os.path.join(block, name, "device", "ioerr_cnt"), 0)   # "0x1a": base 0 reads the 0x
+        if mode != "all" and is_virtual(sys_root, name):
+            if n is not None:
+                vdisk.append({"device": name, "io_errors": n})
+            continue
         if n is not None:
             out.append({"device": name, "io_errors": n})
         if len(out) >= MAX_DEVICES:
             break
+    if skipped is not None:
+        skipped["vdisk"] = vdisk
     return out
 
 
 def read(mounts_path=MOUNT_TABLES, sys_root="/sys", resolve=os.path.realpath, blockdev="auto", wsl=None):
-    """{"mounts": [...], "devices": [...]}. Never raises."""
-    result = {"mounts": [], "devices": []}
+    """{"mounts": [...], "devices": [...], "left_out": {"vdisk": [...], "wsl": [...]}}: left_out holds what was
+    skipped on purpose, in the same shapes, for the updater's health check (OPS-174). Never raises."""
+    result = {"mounts": [], "devices": [], "left_out": {"vdisk": [], "wsl": []}}
     try:
-        result["mounts"] = mounts(mounts_path, sys_root, resolve, wsl)
+        result["mounts"] = mounts(mounts_path, sys_root, resolve, wsl, skipped=result["left_out"])
     except Exception as e:   # a bug here must not cost the rest of the reading
         print(f"storage: mount table read failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     try:
-        result["devices"] = devices(sys_root, blockdev)
+        result["devices"] = devices(sys_root, blockdev, skipped=result["left_out"])
     except Exception as e:
         print(f"storage: disk error counters read failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     return result

@@ -239,6 +239,20 @@ def storage_lines(reading):
     return [x for x in lines if x]
 
 
+# The reasons a release leaves lines out on purpose (OPS-174), in the order they're logged. The updater
+# (autoupdate.sh, KNOWN_SKIPS) counts only these: a new reason is added in both places together.
+LEFT_OUT_REASONS = ("vdisk", "wsl")
+
+
+def left_out(reading):
+    """{reason: lines}: how many lines storage.read()'s left-out items would have made, counted by the same
+    storage_lines that makes the real ones, so the count can't drift from what's left out. Zeros without a
+    reading (Windows, or TELEMETRY_HOST off)."""
+    skipped = (reading or {}).get("left_out") or {}
+    return {"vdisk": len(storage_lines({"devices": skipped.get("vdisk") or []})),
+            "wsl": len(storage_lines({"mounts": skipped.get("wsl") or []}))}
+
+
 def sends_lines(kinds):
     """One telemetry_sends line per kind this box is set up to send, in a fixed order."""
     return [f"telemetry_sends,kind={_tag(k)} listed=1" for k in sorted(set(kinds or []))]
@@ -360,9 +374,11 @@ def _next_for(status):
             "if it keeps happening, check the tailnet path and Pane's grants")
 
 
-def push(lines):
+def push(lines, left_out=None):
     """POST the lines to Pane in one body. True on 200/204, False otherwise (the
-    reason is printed in the house format). Never raises."""
+    reason is printed in the house format). Never raises. left_out ({reason: lines}) goes on the success line
+    as "; left out on purpose: vdisk=1 wsl=0", which the updater reads (OPS-174); the line's first part is
+    unchanged, so older updaters still read the count."""
     if not lines:
         return True
     base = config.PANE_URL
@@ -421,7 +437,11 @@ def push(lines):
                 _next_for(status))
             return False
         if status in (200, 204):
-            print(f"Pane: pushed {len(lines)} lines for {config.HOST} ({status})",
+            skips = ""
+            if left_out is not None:
+                skips = "; left out on purpose: " + " ".join(
+                    f"{r}={int(left_out.get(r) or 0)}" for r in LEFT_OUT_REASONS)
+            print(f"Pane: pushed {len(lines)} lines for {config.HOST} ({status}){skips}",
                   flush=True)
             return True
         config.report("Pane answered unexpectedly", did, "204",
