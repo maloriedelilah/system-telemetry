@@ -174,7 +174,8 @@ only if it parses, by rename), so the updater moves with the fleet. Each run:
 2. reads main's tip: an `AUTOUPDATE_PAUSED` file there stops every box, canaries too;
 3. reads Pane's fleet settings (below): `paused` stops every box, and `skip` passes tags over;
 4. picks the newest release above the installed one that isn't skipped or on the box's bad list;
-5. main ring: 24 h after the box first saw the tag; canary: at once;
+5. main ring: the newest release the box first saw 24 h ago or more, whatever is newer (so frequent releases
+   can't hold it back); canary: the newest, at once;
 6. runs telemetry once as a baseline (an unhealthy box isn't updated);
 7. runs `update.sh --auto <tag>`, so every signature, moved-tag and on-main check applies;
 8. checks the new run: it succeeds, prints `telemetry <tag>`, and pushes no fewer lines than the
