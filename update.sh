@@ -129,11 +129,37 @@ refresh_updater() {
     return 0
 }
 
+# The updater's timer moves with the fleet too (OPS-185), on the same terms: Linux only, only where
+# install.sh put one, only a copy systemd accepts, by rename. A timer only says when the updater runs;
+# what it does and what it trusts stay in the runner and allowed_signers. Never fatal.
+refresh_updater_timer() {
+    local tag="$1" src="$INSTALL_DIR/service/autoupdate.timer" dst tmp
+    [[ "$OS" == linux ]] || return 0
+    dst="${TELEMETRY_UNIT_DIR:-/etc/systemd/system}/telemetry-autoupdate.timer"
+    [[ -f "$src" && -f "$dst" && ! -L "$dst" ]] || return 0
+    cmp -s "$src" "$dst" && return 0
+    if command -v systemd-analyze >/dev/null 2>&1 && ! systemd-analyze verify "$src" >/dev/null 2>&1; then
+        say "$tag's autoupdate.timer doesn't verify; the installed timer is left as it is."
+        return 0
+    fi
+    tmp="$(dirname "$dst")/.telemetry-autoupdate.timer.new.$$"
+    if cp -f "$src" "$tmp" && chmod 0644 "$tmp" \
+       && { [[ "$(id -u)" != 0 ]] || chown root:root "$tmp"; } && mv -f "$tmp" "$dst"; then
+        [[ "${TELEMETRY_SKIP_SERVICE:-0}" == 1 ]] || systemctl daemon-reload || true
+        say "Self-updater timer refreshed from $tag."
+    else
+        rm -f "$tmp"
+        say "The self-updater timer wasn't refreshed (above); the installed one keeps working, and the next update tries again."
+    fi
+    return 0
+}
+
 finish() {
     local tag="$1" py owner
     # The release this checkout runs, for telemetry's start-up line and the self-updater (OPS-75).
     printf '%s\n' "$tag" >"$INSTALL_DIR/VERSION.tmp" && mv -f "$INSTALL_DIR/VERSION.tmp" "$INSTALL_DIR/VERSION"
     refresh_updater "$tag"
+    refresh_updater_timer "$tag"
     SO_FAR="checked out $tag; the deps and the service aren't refreshed yet"
     NEXT_ON_ERR="fix the cause, then run ./update.sh again: it finishes $tag (it knows the last finish didn't complete)."
     if [[ "${TELEMETRY_SKIP_SERVICE:-0}" == 1 ]]; then

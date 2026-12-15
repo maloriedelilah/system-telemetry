@@ -481,7 +481,7 @@ place_updater_linux() {
         systemctl daemon-reload
         systemctl enable --now telemetry-autoupdate.timer
     fi
-    say "Self-updater: $SBIN_DIR/telemetry-autoupdate, hourly (telemetry-autoupdate.timer); ring ${RING:-main}."
+    say "Self-updater: $SBIN_DIR/telemetry-autoupdate, hourly and 2-7 min after boot (telemetry-autoupdate.timer); ring ${RING:-main}."
 }
 
 # ===========================================================================
@@ -756,7 +756,12 @@ WRAP
         MSYS_NO_PATHCONV=1 schtasks /Create /F /TN "system-telemetry-autoupdate" /RU SYSTEM /RL HIGHEST /SC HOURLY \
             /TR "\"$BASH_W\" -l $SECRETS/bin/run-autoupdate.sh" >/dev/null \
             || die "could not create the scheduled task system-telemetry-autoupdate (schtasks failed)."
-        say "Self-updater: $(win "$SECRETS/bin/autoupdate.sh"), hourly as SYSTEM; ring ${RING:-main}."
+        # And once at startup, 2 minutes in (OPS-185), so a box back from a reboot refreshes its
+        # heartbeat right away. The lock in autoupdate.sh keeps it from overlapping the hourly run.
+        MSYS_NO_PATHCONV=1 schtasks /Create /F /TN "system-telemetry-autoupdate-boot" /RU SYSTEM /RL HIGHEST /SC ONSTART \
+            /DELAY 0002:00 /TR "\"$BASH_W\" -l $SECRETS/bin/run-autoupdate.sh" >/dev/null \
+            || die "could not create the scheduled task system-telemetry-autoupdate-boot (schtasks failed)."
+        say "Self-updater: $(win "$SECRETS/bin/autoupdate.sh"), hourly and at startup as SYSTEM; ring ${RING:-main}."
     fi
 
     say "Done."

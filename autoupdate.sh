@@ -91,9 +91,23 @@ finish_run() {   # result ok detail
 }
 
 # --- one run at a time ---------------------------------------------------------------------
+# When the box booted, in epoch seconds ("" when unknown). TELEMETRY_BOOT_TIME is for the tests.
+boot_time() {
+    local bt="${TELEMETRY_BOOT_TIME:-}"
+    [[ -n "$bt" ]] || bt="$(awk '$1 == "btime" { print $2; exit }' /proc/stat 2>/dev/null || true)"
+    [[ "$bt" =~ ^[0-9]+$ ]] && printf '%s\n' "$bt"
+    return 0
+}
+# A lock made before this boot belongs to a run the reboot killed (OPS-185): no run holds it now.
+lock_before_boot() {
+    local bt lt
+    bt="$(boot_time)"; [[ -n "$bt" ]] || return 1
+    lt="$(stat -c %Y "$STATE_DIR/autoupdate.lock" 2>/dev/null || true)"
+    [[ "$lt" =~ ^[0-9]+$ ]] && (( lt < bt ))
+}
 if ! mkdir "$STATE_DIR/autoupdate.lock" 2>/dev/null; then
-    # A run killed mid-way leaves the lock; one older than 3 h is taken over.
-    if [[ -n "$(find "$STATE_DIR/autoupdate.lock" -maxdepth 0 -mmin +180 2>/dev/null)" ]]; then
+    # A run killed mid-way leaves the lock. One made before this boot, or older than 3 h, is taken over.
+    if lock_before_boot || [[ -n "$(find "$STATE_DIR/autoupdate.lock" -maxdepth 0 -mmin +180 2>/dev/null)" ]]; then
         rm -rf "$STATE_DIR/autoupdate.lock"; mkdir "$STATE_DIR/autoupdate.lock"
     else
         log "another run holds the lock; skipping"

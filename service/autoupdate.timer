@@ -1,12 +1,17 @@
 # Installed to /etc/systemd/system/telemetry-autoupdate.timer by install.sh (OPS-75).
 # About hourly, at a different minute on each box so they don't all fetch at once.
+# After a boot it runs within about 7 minutes (OPS-185): a box that was down or just rebooted
+# refreshes its telemetry-update heartbeat right away, instead of showing "missed" for up to 40 min.
+# FixedRandomDelay keeps each box on its own minute (derived from the machine id), so the hourly
+# fetches stay spread across the fleet with a shorter window.
 [Unit]
 Description=Run the system-telemetry self-update about hourly
 
 [Timer]
-OnBootSec=20min
+OnBootSec=2min
 OnUnitActiveSec=1h
-RandomizedDelaySec=20min
+RandomizedDelaySec=5min
+FixedRandomDelay=true
 Unit=telemetry-autoupdate.service
 
 [Install]
