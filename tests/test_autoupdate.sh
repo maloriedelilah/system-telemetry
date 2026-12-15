@@ -234,7 +234,15 @@ echo "== autoupdate: one run at a time"
 mkdir "$work/state/autoupdate.lock"
 run || fail "a locked run failed" "$(tail -n 5 "$out")"
 check "a held lock skips" has 'another run holds the lock'
-rmdir "$work/state/autoupdate.lock"
+# A lock made after this boot is a live run's, even with the boot time known (OPS-185).
+TELEMETRY_BOOT_TIME="$(date -d '5 minutes ago' +%s)" run || fail "a locked run (lock after boot) failed" "$(tail -n 5 "$out")"
+check "a lock made after boot still skips" has 'another run holds the lock'
+# A lock made before this boot belongs to a run the reboot killed: it's taken over at once (OPS-185).
+touch -d '10 minutes ago' "$work/state/autoupdate.lock"
+TELEMETRY_BOOT_TIME="$(date -d '5 minutes ago' +%s)" run || true
+check "a lock from before boot is taken over" bash -c '! grep -q "another run holds the lock" "$1"' _ "$out"
+check "and released when the run ends" test ! -e "$work/state/autoupdate.lock"
+rmdir "$work/state/autoupdate.lock" 2>/dev/null || true
 
 echo "== autoupdate: .env can only say canary, main or off"
 release 1.9.0

@@ -188,6 +188,8 @@ check "the runner copied" cmp -s "$box/autoupdate.sh" "$work/sbin/telemetry-auto
 check "root's, 0755" test "$(stat -c '%U %a' "$work/sbin/telemetry-autoupdate")" = "root 755"
 check "the updater unit names this install dir" grep -qx "Environment=TELEMETRY_DIR=$box" "$work/units/telemetry-autoupdate.service"
 check "and its timer is there" test -f "$work/units/telemetry-autoupdate.timer"
+check "the timer runs 2 min after boot (OPS-185)" grep -qx 'OnBootSec=2min' "$work/units/telemetry-autoupdate.timer"
+check "with a short, fixed per-box delay (OPS-185)" bash -c 'grep -qx "RandomizedDelaySec=5min" "$1" && grep -qx "FixedRandomDelay=true" "$1"' _ "$work/units/telemetry-autoupdate.timer"
 check "the heartbeat folder exists, root's 0755" test "$(stat -c '%U %a' "$work/varlib/telemetry/heartbeat")" = "root 755"
 check "and its parent is 0755 too, so the run user can reach it (OPS-109)" test "$(stat -c '%U %a' "$work/varlib/telemetry")" = "root 755"
 check "and its parent is created 0755 when missing (OPS-109)" grep -qF 'install -d -o root -g root -m 0755 "$(dirname "$hb")"' "$box/install.sh"

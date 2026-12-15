@@ -165,7 +165,11 @@ later. It's changed by PR like any code, and reaches a box's trusted copy only t
 `autoupdate.sh` is the box's self-updater. install.sh copies it outside the checkout
 (`/usr/local/sbin/telemetry-autoupdate`, or `C:\ProgramData\telemetry\secrets\bin\`) with the
 trusted `allowed_signers`, and a timer (`telemetry-autoupdate.timer`) or a SYSTEM scheduled task
-(`system-telemetry-autoupdate`) runs it about hourly. Set a box's ring with `--ring` on install.sh
+(`system-telemetry-autoupdate`) runs it about hourly, and once soon after boot: the timer 2–7 minutes in, at a
+minute fixed per box; on Windows a second SYSTEM task (`system-telemetry-autoupdate-boot`), 2 minutes after startup.
+So a box back from a reboot refreshes its `telemetry-update` heartbeat within minutes (OPS-185); a run lock left by
+a run the reboot killed is taken over at once. Each finish also refreshes the installed timer from the release
+(Linux, only one systemd accepts), so a timer change reaches the fleet with the release. Set a box's ring with `--ring` on install.sh
 (either mode); a rerun without it keeps the ring `.env` already has. Living outside the checkout means a broken release can't
 break the thing that rolls it back. Each finish puts the new release's copy there (only where one is installed,
 only if it parses, by rename), so the updater moves with the fleet. Each run:

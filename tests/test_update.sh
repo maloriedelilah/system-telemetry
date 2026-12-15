@@ -39,6 +39,8 @@ export TELEMETRY_REPO="$origin" TELEMETRY_SKIP_SERVICE=1
 export TELEMETRY_STATE_DIR="$work/state" TELEMETRY_ALLOWED_SIGNERS="$work/no-signers-yet"
 # The installed self-updater's folder: the tests' own, never this machine's /usr/local/sbin (OPS-158).
 export TELEMETRY_SBIN="$work/sbin"
+# The installed updater timer's folder: the tests' own, never this machine's /etc/systemd/system (OPS-185).
+export TELEMETRY_UNIT_DIR="$work/units"
 
 # A box from the tarball days: v1.0.0's files, no .git, plus its own config and secrets.
 box="$work/box"
@@ -317,6 +319,32 @@ printf 'x\n' >"$upd"
 fin_run || fail "a release with no autoupdate.sh failed the finish" "$(tail -n 6 "$out")"
 check "a release with no autoupdate.sh leaves the installed one" test "$(cat "$upd")" = x
 rm -f "$upd"
+
+echo "== update.sh: finish refreshes the installed updater timer from the release (OPS-185)"
+mkdir -p "$TELEMETRY_UNIT_DIR" "$fin/service"; tmr="$TELEMETRY_UNIT_DIR/telemetry-autoupdate.timer"
+printf '[Unit]\nDescription=t\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=1h\nUnit=telemetry-autoupdate.service\n[Install]\nWantedBy=timers.target\n' >"$fin/service/autoupdate.timer"
+fin_run || fail "finish failed" "$(tail -n 6 "$out")"
+check "no installed timer: none is made" test ! -e "$tmr"
+printf '[Timer]\nOnBootSec=20min\n' >"$tmr"; chmod 0600 "$tmr"
+fin_run || fail "finish failed" "$(tail -n 6 "$out")"
+check "the installed timer is replaced with the release's" cmp -s "$fin/service/autoupdate.timer" "$tmr"
+check "root-owned 0644" test "$(stat -c '%U %a' "$tmr")" = "root 644"
+check "it says so" has "Self-updater timer refreshed from v1.0.0"
+check "no temp file is left" bash -c '! ls -A "$1" | grep -q "\.new\."' _ "$TELEMETRY_UNIT_DIR"
+fin_run || fail "finish failed" "$(tail -n 6 "$out")"
+check "an up-to-date timer is left alone, quietly" bash -c '! grep -q "timer refreshed" "$1"' _ "$out"
+if command -v systemd-analyze >/dev/null 2>&1; then
+    printf '[Timer]\nOnBootSec=banana\n' >"$fin/service/autoupdate.timer"
+    fin_run || fail "a broken release timer failed the finish" "$(tail -n 6 "$out")"
+    check "a timer systemd refuses isn't installed" grep -qx 'OnBootSec=2min' "$tmr"
+    check "and it says so" has "autoupdate.timer doesn't verify; the installed timer is left as it is"
+fi
+rm -f "$tmr"; ln -s /etc/hostname "$tmr"
+printf '[Timer]\nOnBootSec=3min\nOnUnitActiveSec=1h\nUnit=telemetry-autoupdate.service\n' >"$fin/service/autoupdate.timer"
+fin_run || fail "a linked timer failed the finish" "$(tail -n 6 "$out")"
+check "a linked timer isn't written through" test -L "$tmr"
+check "/etc/hostname untouched by the timer" bash -c '! grep -q "OnBootSec" /etc/hostname'
+rm -f "$tmr" "$fin/service/autoupdate.timer"
 
 echo "== update.sh: only the argument and the tag lookup set target (OPS-107)"
 # A Windows-only loop named "target" replaced the release tag with a file path, so every unattended Windows
