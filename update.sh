@@ -210,7 +210,7 @@ finish() {
         STEP="systemctl start --no-block ${SERVICE_NAME}.service"
         systemctl start --no-block "${SERVICE_NAME}.service"
         printf '%s\n' "$tag" >"$FINISHED"
-        say "Done: telemetry $tag. Check: journalctl -u ${SERVICE_NAME}.service -n 20 --no-pager"
+        say "Done: telemetry $tag. Check: cat /run/system-telemetry.last-run (the last run's output), and journalctl -u ${SERVICE_NAME}.service -n 20 --no-pager for problems"
     else
         STEP="nssm start $SERVICE_NAME"
         "$NSSM" start "$SERVICE_NAME"

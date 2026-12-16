@@ -69,8 +69,18 @@ lines="${FAKE_LINES:-9}"; result="${FAKE_RESULT:-success}"; skips="${FAKE_SKIPS:
 if [ "$v" != v1.0.0 ] && [ "$v" != "${FAKE_GOOD:-v1.0.0}" ]; then
     lines="${FAKE_NEW_LINES:-$lines}"; result="${FAKE_NEW_RESULT:-$result}"; skips="${FAKE_NEW_SKIPS-$skips}"
 fi
+# A quiet unit (OPS-189) sends a run's stdout to $TELEMETRY_LAST_RUN, as systemd would, and the journal
+# gets nothing. Which one happens depends on the unit actually installed, so a check proves the updater
+# put it there. FAKE_NOOP_START: the run writes nothing anywhere.
+quiet=0
+grep -q '^StandardOutput=truncate:' "${TELEMETRY_UNIT_DIR:-/nonexistent}/system-telemetry.service" 2>/dev/null && quiet=1
 case "$1" in
-    start) printf 'telemetry %s\nPane: pushed %s lines for box (204)%s\n' "$v" "$lines" "${skips:+; left out on purpose: $skips}" >"$FAKE_JOURNAL"
+    start) msg="$(printf 'telemetry %s\nPane: pushed %s lines for box (204)%s' "$v" "$lines" "${skips:+; left out on purpose: $skips}")"
+           if [ -n "${FAKE_NOOP_START:-}" ]; then :
+           elif [ -n "${FAKE_LINK_LAST_RUN:-}" ]; then   # a fresh symlink to a fresh file
+               printf '%s\n' "$msg" >"$FAKE_LINK_LAST_RUN"; ln -sfn "$FAKE_LINK_LAST_RUN" "$TELEMETRY_LAST_RUN"; : >"$FAKE_JOURNAL"
+           elif [ "$quiet" = 1 ]; then printf '%s\n' "$msg" >"$TELEMETRY_LAST_RUN"; : >"$FAKE_JOURNAL"
+           else printf '%s\n' "$msg" >"$FAKE_JOURNAL"; fi
            printf '%s\n' "$result" >"$FAKE_JOURNAL.result" ;;
     show)  cat "$FAKE_JOURNAL.result" 2>/dev/null || echo success ;;
 esac
@@ -384,6 +394,82 @@ check "a release that stops skipping must send those lines back" \
     has 'v1.26.0 was unhealthy (it pushed 7 lines, fewer than the 6 before)'
 
 check "v1.26.0 was checked by the shared fake" answered v1.26.0
+
+echo "== autoupdate: a quiet unit, kept in step with the release by the updater (OPS-189)"
+# The updater renders the checkout's service/telemetry.service over the installed unit, keeping its
+# User=, at the start of each run, after an update and after a rollback. The fake writes a run's output
+# to the last-run file only when the installed unit is the quiet one, so a pass proves it was installed.
+export TELEMETRY_UNIT_DIR="$work/units" TELEMETRY_LAST_RUN="$work/last-run"
+unit="$work/units/system-telemetry.service"
+mkdir -p "$work/units" "$box/venv/bin"
+ln -sf "$(command -v python3)" "$box/venv/bin/python"   # systemd-analyze verify wants ExecStart to exist
+render() { sed -e "s#__INSTALL_DIR__#$box#g" -e "s#__RUN_USER__#telemetry#g"; }
+# The template before OPS-189: today's, without the four quiet settings (no git history needed in CI).
+old_tpl="$(sed -e '/^StandardOutput=truncate:/d' -e '/^StandardError=journal$/d' -e '/^SyslogLevel=/d' -e '/^LogLevelMax=/d' "$SRC/service/telemetry.service")"
+check "the old template has no quiet settings" bash -c '! grep -qE "^(LogLevelMax|StandardOutput)=" <<<"$1"' _ "$old_tpl"
+printf '%s\n' "$old_tpl" | render >"$unit"
+cur="$(at)"
+mkdir -p "$origin/service"; cp "$SRC/service/telemetry.service" "$origin/service/"
+release 1.27.0
+FAKE_GOOD=v1.27.0 run || fail "the update to a quiet release failed" "$(tail -n 8 "$out")"
+check "it updated" has "updated: $cur -> v1.27.0"
+check "it says it refreshed the unit, after the update" has 'telemetry unit refreshed from the checkout (after the update to v1.27.0)'
+check "the unit is the quiet one" grep -qx 'LogLevelMax=warning' "$unit"
+check "it keeps the run user" grep -qx 'User=telemetry' "$unit"
+check "it points at this checkout" grep -qx "ExecStart=$box/venv/bin/python -m telemetry" "$unit"
+check "it's 0644" test "$(stat -c %a "$unit")" = 644
+check "no placeholders are left" bash -c '! grep -q __ "$1"' _ "$unit"
+check "systemd was reloaded" grep -q '^std daemon-reload' "$FAKE_JOURNAL.calls"
+check "the health check read the last-run file" grep -qx 'telemetry v1.27.0' "$work/last-run"
+check "and the journal had nothing" test ! -s "$FAKE_JOURNAL"
+run || fail "a current run failed" "$(tail -n 5 "$out")"
+check "a unit already in step isn't touched" bash -c '! grep -q "unit refreshed" "$1"' _ "$out"
+
+echo "== autoupdate: a last-run file from before the check doesn't count (Errata L1)"
+release 1.28.0
+touch -d '1 hour ago' "$work/last-run"
+FAKE_NOOP_START=1 run && fail "an old last-run file stood in for a run" "" || CHECKS=$((CHECKS + 1))
+check "the baseline fails on it" has "isn't healthy before updating (the run didn't say 'telemetry v1.27.0')"
+check "still at v1.27.0" test "$(at)" = v1.27.0
+# A symlink made by the run itself, to a file the run wrote: both fresh, so only the symlink check refuses it.
+TELEMETRY_LAST_RUN="$work/last-run.link" FAKE_LINK_LAST_RUN="$work/elsewhere" run && fail "a symlinked last-run file was read" "" || CHECKS=$((CHECKS + 1))
+check "the fake made a fresh symlink" test -L "$work/last-run.link"
+check "a symlinked last-run file isn't read" has "isn't healthy before updating"
+rm -f "$work/last-run.link"
+
+echo "== autoupdate: a rollback puts the old release's unit back"
+printf '%s\n' "$old_tpl" >"$origin/service/telemetry.service"
+release 1.29.0
+FAKE_GOOD=v1.27.0 FAKE_NEW_LINES=5 run && fail "an unhealthy release was kept" "$(cat "$out")" || CHECKS=$((CHECKS + 1))
+check "the release's own (old) unit went in before its health check" has 'telemetry unit refreshed from the checkout (after the update to v1.29.0)'
+check "it was judged on the journal, as an old unit logs" has 'v1.29.0 was unhealthy (it pushed 5 lines, fewer than the 9 before)'
+check "the rollback put the quiet unit back" has 'telemetry unit refreshed from the checkout (after the rollback to v1.27.0)'
+check "the unit is quiet again" grep -qx 'LogLevelMax=warning' "$unit"
+check "back at v1.27.0" test "$(at)" = v1.27.0
+
+echo "== autoupdate: a unit that won't verify, a symlink, or an odd User= is left alone"
+cp "$SRC/service/telemetry.service" "$origin/service/"
+sed -i 's/^LogLevelMax=warning/LogLevelMax=banana/' "$origin/service/telemetry.service"
+release 1.30.0
+FAKE_GOOD=v1.30.0 run || fail "a release with a bad unit failed to update" "$(tail -n 8 "$out")"
+check "it says the unit doesn't verify" has "telemetry.service doesn't verify"
+check "the installed unit is unchanged" grep -qx 'LogLevelMax=warning' "$unit"
+check "and the release still went in" test "$(at)" = v1.30.0
+cp "$SRC/service/telemetry.service" "$origin/service/"
+release 1.31.0
+mv "$unit" "$work/real.service"; ln -s "$work/real.service" "$unit"
+printf '# differs from the template, so a refresh would write\n' >>"$work/real.service"
+cp "$work/real.service" "$work/real.before"
+FAKE_GOOD=v1.31.0 run || true
+check "a symlinked unit isn't replaced" test -L "$unit"
+check "or written through" cmp -s "$work/real.service" "$work/real.before"
+rm -f "$unit"; mv "$work/real.service" "$unit"
+sed -i 's/^User=.*/User=$(whoami)/' "$unit"; cp "$unit" "$work/odd.before"
+sed -i 's/^LogLevelMax=.*/LogLevelMax=notice/' "$unit"; cp "$unit" "$work/odd.before"
+run || true
+check "an odd User= is said" has "User= isn't a plain user name"
+check "and the unit is left as it is" cmp -s "$unit" "$work/odd.before"
+unset TELEMETRY_UNIT_DIR TELEMETRY_LAST_RUN
 echo
 if [ "$FAILS" -gt 0 ]; then echo "AUTOUPDATE CHECKS FAILED: $FAILS of $((CHECKS + FAILS))"; exit 1; fi
 echo "AUTOUPDATE CHECKS PASSED: $CHECKS checks"

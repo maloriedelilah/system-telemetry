@@ -25,7 +25,8 @@
 #
 # Env (tests and odd boxes): TELEMETRY_DIR, TELEMETRY_STATE_DIR, TELEMETRY_UPDATER_HEARTBEAT_DIR,
 # TELEMETRY_REPO, TELEMETRY_DEPLOY_KEY, TELEMETRY_SOAK_S, TELEMETRY_HEALTH_WAIT_S,
-# TELEMETRY_HEALTH_RETRY_S, TELEMETRY_FLEET_SETTINGS_URL (set but empty: don't read Pane's brakes).
+# TELEMETRY_HEALTH_RETRY_S, TELEMETRY_FLEET_SETTINGS_URL (set but empty: don't read Pane's brakes),
+# TELEMETRY_UNIT_DIR, TELEMETRY_LAST_RUN.
 set -euo pipefail
 export LC_ALL=C
 umask 022
@@ -56,6 +57,9 @@ RETRY_S="${TELEMETRY_HEALTH_RETRY_S:-60}"
 # updater doesn't know adds nothing (fail closed). A new kind of skip is added here and in telemetry together.
 KNOWN_SKIPS=(vdisk wsl)
 SERVICE_NAME="system-telemetry"
+UNIT_DIR="${TELEMETRY_UNIT_DIR:-/etc/systemd/system}"
+# Where a quiet unit (OPS-189) puts each run's stdout: /run, so RAM, replaced at every run.
+LAST_RUN="${TELEMETRY_LAST_RUN:-/run/system-telemetry.last-run}"
 PERIOD_S=7200   # the heartbeat is late when no run has finished in 2 h (the timer runs hourly)
 # GitHub's published ed25519 host key (api.github.com/meta), as update.sh pins it.
 GITHUB_HOST_KEY='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
@@ -90,6 +94,49 @@ finish_run() {   # result ok detail
     exit 1
 }
 
+# --- the telemetry unit follows the checkout (OPS-189) ---------------------------------------
+# install.sh renders service/telemetry.service once; nothing refreshed it after. This runner does,
+# from the checked-out release's own template: at the start of each run, after an update, and after
+# a rollback. It's this runner's job and not update.sh's because only a runner that reads $LAST_RUN
+# may put a quiet unit in place; an older runner, finding nothing in the journal, would roll back
+# a healthy release. A rollback to a release without the quiet settings puts the old unit back.
+# Linux only, only where install.sh put a unit, never through a symlink, only a unit systemd
+# accepts, by rename. Never fatal: a unit left as it was still runs.
+sync_unit() {   # why (for the log)
+    [[ "$OS" == linux ]] || return 0
+    local src="$INSTALL_DIR/service/telemetry.service" dst="$UNIT_DIR/${SERVICE_NAME}.service" user d tmp
+    [[ -f "$src" && -f "$dst" && ! -L "$dst" ]] || return 0
+    # The run user stays what install.sh chose; it's read back from the installed unit.
+    user="$(sed -n 's/^User=//p' "$dst" | tail -n 1)"
+    if [[ ! "$user" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        log "the installed unit's User= isn't a plain user name ('${user:0:40}'); the unit is left as it is"
+        return 0
+    fi
+    d="$(mktemp -d)"
+    sed -e "s#__INSTALL_DIR__#$INSTALL_DIR#g" -e "s#__RUN_USER__#$user#g" "$src" >"$d/${SERVICE_NAME}.service" || { rm -rf "$d"; return 0; }
+    if cmp -s "$d/${SERVICE_NAME}.service" "$dst"; then rm -rf "$d"; return 0; fi
+    # systemd-analyze exits 0 on a setting it can't parse ("..., ignoring"), so any complaint about
+    # this file counts as a failure, not only the exit code.
+    if command -v systemd-analyze >/dev/null 2>&1; then
+        if ! systemd-analyze verify "$d/${SERVICE_NAME}.service" >"$d/verify" 2>&1 \
+           || grep -qF "$d/${SERVICE_NAME}.service" "$d/verify" || grep -q "^${SERVICE_NAME}.service:" "$d/verify"; then
+            log "this release's telemetry.service doesn't verify ($(head -n 1 "$d/verify" | cut -c1-160)); the unit is left as it is"
+            rm -rf "$d"; return 0
+        fi
+    fi
+    tmp="$UNIT_DIR/.${SERVICE_NAME}.service.new.$$"
+    if cp -f "$d/${SERVICE_NAME}.service" "$tmp" && chmod 0644 "$tmp" \
+       && { [[ "$(id -u)" != 0 ]] || chown root:root "$tmp"; } && mv -f "$tmp" "$dst"; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        log "telemetry unit refreshed from the checkout ($1)"
+    else
+        rm -f "$tmp"
+        log "the telemetry unit wasn't refreshed ($1); the installed one keeps working, and the next run tries again"
+    fi
+    rm -rf "$d"
+    return 0
+}
+
 # --- one run at a time ---------------------------------------------------------------------
 # When the box booted, in epoch seconds ("" when unknown). TELEMETRY_BOOT_TIME is for the tests.
 boot_time() {
@@ -114,6 +161,10 @@ if ! mkdir "$STATE_DIR/autoupdate.lock" 2>/dev/null; then
         exit 0
     fi
 fi
+
+# Before anything that can end the run, ring off included: a box that updates only by hand still
+# gets its own release's unit.
+sync_unit "this run's start"
 
 # --- ring ----------------------------------------------------------------------------------
 # Read with grep, never sourced: .env belongs to the run user, so only these exact values count.
@@ -256,11 +307,20 @@ fi
 health() {   # want_version
     local want="$1" out res n line skipped
     if [[ "$OS" == linux ]]; then
-        local since; since="$(date '+%Y-%m-%d %H:%M:%S')"
+        local since mark; since="$(date '+%Y-%m-%d %H:%M:%S')"
+        # The last-run file is compared with this mark at full precision: a whole-second "since"
+        # would let a run from the same second (the baseline's, just before an update) stand in.
+        mark="$(mktemp)"
         sleep 1
         timeout "$HEALTH_WAIT_S" systemctl start "${SERVICE_NAME}.service" >/dev/null 2>&1 || true
         res="$(systemctl show -p Result --value "${SERVICE_NAME}.service" 2>/dev/null || true)"
         out="$(journalctl -u "${SERVICE_NAME}.service" --since "$since" -o cat --no-pager 2>/dev/null || true)"
+        # A quiet unit (OPS-189) puts the run's stdout in $LAST_RUN, not the journal. Only a file
+        # written after the mark counts, so an earlier run can't stand in (Errata L1).
+        if [[ -f "$LAST_RUN" && ! -L "$LAST_RUN" && -n "$(find "$LAST_RUN" -maxdepth 0 -newer "$mark" 2>/dev/null)" ]]; then
+            out+=$'\n'"$(head -c 65536 "$LAST_RUN")"
+        fi
+        rm -f "$mark"
         [[ "$res" == success ]] || { echo "the run's Result is ${res:-unknown}"; return 1; }
     else
         # Windows: one telemetry cycle in the foreground (--once), as SYSTEM like the NSSM service
@@ -325,6 +385,9 @@ if ! bash "$INSTALL_DIR/update.sh" --auto "$candidate" >"$STATE_DIR/last-update.
     upd_failed="update.sh failed after checking out $candidate: ${first_err:-no reason given}"
 fi
 
+# The new release's unit, before its health is checked, so the check runs what the box will run.
+[[ -n "$upd_failed" ]] || sync_unit "after the update to $candidate"
+
 # Healthy: the run succeeds, names $candidate, and pushes no fewer lines than the baseline. One
 # retry a minute later before rolling back: a Pane blip between the two checks shouldn't cost a
 # good release (Errata L3). The baseline already showed this box reaches Pane.
@@ -364,6 +427,7 @@ printf '%s\n' "$candidate" >>"$STATE_DIR/bad"
 rm -f "$INSTALL_DIR/VERSION"   # the old finish writes it again if it knows how (Errata L2)
 if g checkout -q --force "refs/tags/$current" 2>"$tmp/err" \
    && bash "$INSTALL_DIR/update.sh" --finish "$current" >>"$STATE_DIR/last-update.log" 2>&1; then
+    sync_unit "after the rollback to $current"
     finish_run rolled_back false "$candidate was unhealthy ($reason); back at $current, and $candidate is skipped until a newer release"
 fi
 finish_run failed false "$candidate was unhealthy ($reason) and the rollback to $current failed: $(tr '\n' ' ' <"$tmp/err" | cut -c1-200) (log: $STATE_DIR/last-update.log)"

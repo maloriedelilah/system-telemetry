@@ -15,6 +15,18 @@ ExecStart=__INSTALL_DIR__/venv/bin/python -m telemetry
 TimeoutStartSec=60
 # Run as the invoking user (install.sh fills these in).
 User=__RUN_USER__
+# A routine run writes nothing to the journal (OPS-189). The timer fires every 30 s, and journald
+# turned those ~5 lines a run into ~7 GB a day of SSD writes (frigate, Dec 16). So:
+# - stdout (the version line, "Pane: pushed N lines", "Published ...") replaces a file in /run,
+#   which is RAM. The self-updater's health check reads it there. systemd opens it as root,
+#   before the run starts, and truncates it, so it only ever holds the latest run.
+# - stderr (every problem telemetry reports) still goes to the journal, as warnings.
+# - LogLevelMax=warning drops the rest, including PID 1's own Starting/Finished/Deactivated lines
+#   about this unit. A failed run still logs (PID 1 says "Failed with result" at warning).
+StandardOutput=truncate:/run/system-telemetry.last-run
+StandardError=journal
+SyslogLevel=warning
+LogLevelMax=warning
 
 [Install]
 WantedBy=multi-user.target
