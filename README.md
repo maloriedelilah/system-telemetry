@@ -538,8 +538,8 @@ nothing is kept between cycles.
 
 Open the fleet dashboard on Pane: the box should appear within a cycle or two, and
 `telemetry_up` should be 1. On the box, a good cycle prints
-`Pane: pushed <N> lines for <box> (204)` (journal: `journalctl -u system-telemetry`
-on Linux, `logs/telemetry.out.log` on Windows). Failures print a block like
+`Pane: pushed <N> lines for <box> (204)`. On Linux that's in `/run/system-telemetry.last-run`, which
+holds only the latest run; on Windows, `logs/telemetry.out.log`. Failures print a block like
 
 ```
 !!! Pane rejected the push
@@ -551,6 +551,13 @@ on Linux, `logs/telemetry.out.log` on Windows). Failures print a block like
 
 on stderr (`telemetry.err.log` on Windows). Redirects are never followed, since that
 would resend the token to wherever they point.
+
+On Linux, failures go to the journal (`journalctl -u system-telemetry`) as warnings, and a routine
+run writes nothing there. A run every 30 s used to add about five journal lines, which journald
+turned into roughly 7 GB a day of disk writes (frigate, Dec 16, OPS-189). The unit keeps them out:
+stdout goes to the file in `/run` (RAM), stderr to the journal at warning, and `LogLevelMax=warning`
+drops systemd's own Starting/Finished lines for each run. The self-updater's health check reads the
+file, and keeps the unit in step with the installed release's `service/telemetry.service`.
 
 ## Notes
 
