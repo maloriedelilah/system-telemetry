@@ -226,6 +226,17 @@ def db_lines(reading):
     return [x for x in lines if x]
 
 
+def llm_lines(readings):
+    """Lines for llama.read()'s readings: llm_<field>{server}."""
+    from .llama import FIELDS
+    lines = []
+    for r in readings or []:
+        f = r.get("fields") or {}
+        lines.append(_line("llm", [("server", r.get("server"))],
+                           [(k, f.get(k)) for k in ("up", "readable") + FIELDS]))
+    return [x for x in lines if x]
+
+
 def storage_lines(reading):
     """Lines for storage.read()'s reading: fs_<field>{mount} and blockdev_io_errors{device}."""
     if not reading:
