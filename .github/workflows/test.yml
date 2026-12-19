@@ -55,6 +55,8 @@ jobs:
         run: sudo bash tests/test_update.sh
       - name: autoupdate.sh (the unattended updater, OPS-75) against the same kind of stand-in
         run: sudo bash tests/test_autoupdate.sh
+      - name: llama-key.sh (OPS-197) keeps a llama-server key where only telemetry can read it
+        run: sudo bash tests/test_llama_key.sh
       - name: Every script is executable in git (100755)
         run: |
           bad="$(git ls-files -s -- '*.sh' | awk '$1 != "100755" { print $4 }')"

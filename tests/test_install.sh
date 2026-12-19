@@ -100,6 +100,22 @@ check "a rerun without --postgres keeps it on" envis 'TELEMETRY_POSTGRES=1'
 run --profile host --pane-url "$URL" --run-user "$USER_T" --no-postgres || fail "--no-postgres failed" "$(tail -n 6 "$out")"
 check "--no-postgres: TELEMETRY_POSTGRES=0" envis 'TELEMETRY_POSTGRES=0'
 
+echo "== --llama-metrics lists the llama-servers (OPS-197); a rerun keeps them; --no-llama-metrics clears them"
+LL="sally=http://127.0.0.1:1234,chandra=http://127.0.0.1:1235"
+check "a fresh profile has none" envis 'LLAMA_METRICS='
+run --profile gpu --pane-url "$URL" --run-user "$USER_T" --llama-metrics "$LL" || fail "--llama-metrics failed" "$(tail -n 6 "$out")"
+check "--llama-metrics: written" envis "LLAMA_METRICS=$LL"
+check "--llama-metrics: it says so" has 'llama-server readings are on'
+run --profile gpu --pane-url "$URL" --run-user "$USER_T" || fail "rerun without --llama-metrics failed" "$(tail -n 6 "$out")"
+check "a rerun without it keeps the list (the self-updater's rerun)" envis "LLAMA_METRICS=$LL"
+before_env="$(cat "$box/.env")"
+run --profile gpu --pane-url "$URL" --run-user "$USER_T" --llama-metrics 'x=http://127.0.0.1:1;id' && fail "a ; was accepted" "" || CHECKS=$((CHECKS + 1))
+check "a bad list is refused" has 'LLAMA_METRICS has characters it can'
+check "and .env is unchanged" test "$(cat "$box/.env")" = "$before_env"
+run --profile gpu --pane-url "$URL" --run-user "$USER_T" --no-llama-metrics || fail "--no-llama-metrics failed" "$(tail -n 6 "$out")"
+check "--no-llama-metrics clears it" envis 'LLAMA_METRICS='
+run --profile host --pane-url "$URL" --run-user "$USER_T" || fail "back to host failed" "$(tail -n 6 "$out")"
+
 echo "== every install makes the inbox drop folder, with nothing per site (OPS-154)"
 G="$(id -gn "$USER_T")"
 run --profile host --pane-url "$URL" --run-user "$USER_T" || fail "install failed" "$(tail -n 6 "$out")"
