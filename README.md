@@ -379,11 +379,12 @@ timestamps and no host tag (Pane adds both). VictoriaMetrics names each series
 | `heartbeat,check=<name>` | `ok age_s period_s` (HEARTBEATS_DIR status files) |
 | `db,cluster=<name>` | `up in_recovery connections connections_max queries_per_s replication_lag_s streaming replicas_streaming disk_used_percent data_readonly mem_used_percent cpu_percent` (TELEMETRY_POSTGRES=1; Pane's Databases page) |
 | `db_slot,cluster=<name>,slot=<slot>` | `active retained_bytes wal_status` (TELEMETRY_POSTGRES=1, the primary's replication slots; `wal_status` 0 reserved, 1 extended, 2 unreserved, 3 lost) |
+| `llm,server=<name>` | `up readable prompt_tokens_total prompt_seconds_total tokens_predicted_total tokens_predicted_seconds_total requests_processing requests_deferred n_tokens_max n_decode_total n_busy_slots_per_decode` (LLAMA_METRICS; see "llama-server") |
 | `telemetry_sends,kind=<kind>` | `listed=1`, one per kind of reading this box is set up to send |
 
 `telemetry_sends` lists the kinds of reading this box is set up to send: `telemetry` always, `gpu`
 with the nvidia or LHM reader on, `cpu`, `mem` and `disk` with host stats on, `fs` with host
-stats on Linux, `db` with Postgres readings on, `site` with site probes on, and `heartbeat` when `HEARTBEATS_DIR` is set (even if that folder is missing, which then
+stats on Linux, `db` with Postgres readings on, `llm` with LLAMA_METRICS set, `site` with site probes on, and `heartbeat` when `HEARTBEATS_DIR` is set (even if that folder is missing, which then
 shows as a gap) or the self-updater's folder exists. A kind is the first word of a series
 name. The list comes from the configuration, never from what was read in that cycle, so a card or
 disk that drops out still shows as a gap on Pane. A kind that is switched off stops counting as a
@@ -533,6 +534,29 @@ the run user, answers without asking for a password. Within a minute, Pane's Dat
 
 The query rate is measured inside each run: the transaction count is read, then read again 2 s later, so
 nothing is kept between cycles.
+
+### llama-server (redorigin, OPS-197)
+
+With `LLAMA_METRICS` in `.env`, each cycle reads each listed llama-server's Prometheus `/metrics` and sends
+the `llm` line above. The servers must run with `--metrics`. Pane turns the counters into tokens per second
+(the increase in tokens over the increase in seconds), so the rate is a true average over the window, not
+llama-server's own since-start figure.
+
+- **The list:** `name=http://127.0.0.1:PORT`, comma-separated. Set it in fleet mode with
+  `install.sh --profile gpu ... --llama-metrics sally=http://127.0.0.1:1234,chandra=http://127.0.0.1:1235`.
+  A rerun without the option (the self-updater's included) keeps it; `--no-llama-metrics` clears it.
+  Only plain http on `127.0.0.1` or `[::1]` is accepted, never `localhost` (a hosts file could point it
+  elsewhere) or another address. That keeps each key on this box.
+- **Each server's key** (its `--api-key`), once per server, as root: `sudo ./llama-key.sh sally`. It asks
+  at a hidden prompt (or reads one line with `--stdin`) and saves `secrets/llama_sally.key`, 0400, owned by
+  the run user, the same way install.sh keeps the Pane token. `--remove` deletes it. A server with no
+  `--api-key` needs no key file.
+- **How the key is used:** read each cycle and sent only as a bearer token to that server's own address,
+  with no proxy, and with redirects refused (a redirect would resend it). It never appears in a report:
+  a bad key file says "contents not shown".
+- **What Pane sees:** `llm_up` is 0 when the server doesn't answer. `llm_readable` is 0 when it answered
+  but refused the key (401/403, with a report naming the key file) or sent something unusable, so a wrong
+  key shows as yellow, not as a server that's down.
 
 ### Checking it is arriving
 

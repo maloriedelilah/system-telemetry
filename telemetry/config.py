@@ -227,6 +227,10 @@ MODEL_FILTER = [s.strip().lower() for s in
 # ---------------------------------------------------------------------------
 # Web-server JSON endpoint, e.g. http://localhost:8085/data.json
 LHM_URL = os.environ.get("LHM_URL", "http://localhost:8085/data.json").strip()
+
+# llama-server speed and load (OPS-197): name=http://127.0.0.1:PORT, comma-separated; empty = off.
+# The keys are never here: each is in secrets/llama_<name>.key (see llama.py, llama-key.sh).
+LLAMA_METRICS = os.environ.get("LLAMA_METRICS", "").strip()
 # Optional include-filter for LHM GPU names (e.g. "Arc" to pick only the B580).
 LHM_GPU_INCLUDE = os.environ.get("LHM_GPU_INCLUDE", "").strip()
 

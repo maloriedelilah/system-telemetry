@@ -8,6 +8,7 @@ Reads role flags from config and runs the enabled collectors:
   TELEMETRY_SITES  -> sites.probe_all (public sites' /api/health; Pane output only)
   HEARTBEATS_DIR   -> heartbeats.read_all (status files from occasional jobs; Pane output only)
   TELEMETRY_POSTGRES -> postgres.read (this box's Postgres, Linux; Pane output only)
+  LLAMA_METRICS    -> llama.read (llama-server speed and load on this box; Pane output only)
 
 Data is collected once, then sent to each enabled output independently:
   PANE_URL set  -> pane.push   (Influx line protocol to Pane)
@@ -34,6 +35,7 @@ from . import pane
 from . import sites
 from . import heartbeats
 from . import postgres
+from . import llama
 from . import storage
 from . import inbox
 
@@ -87,6 +89,8 @@ def sending_kinds(folders):
         kinds.append("heartbeat")
     if config.TELEMETRY_POSTGRES and config.IS_LINUX:
         kinds.append("db")    # not db_slot: a standby, or a primary with no slots, rightly sends none
+    if config.LLAMA_METRICS:
+        kinds.append("llm")
     return kinds
 
 
@@ -176,6 +180,16 @@ def run_once():
                           f"{type(e).__name__}: {e}",
                           "this is a bug in telemetry/postgres.py; host and GPU data still go out")
 
+    # llama-server speed and load go to Pane only (OPS-197). Fenced off like the rest.
+    llm = []
+    if config.LLAMA_METRICS and config.PANE_URL:
+        try:
+            llm = llama.read()
+        except Exception as e:
+            config.report("llama-server reading crashed", "read LLAMA_METRICS's /metrics", "one reading per server",
+                          f"{type(e).__name__}: {e}",
+                          "this is a bug in telemetry/llama.py; host and GPU data still go out")
+
     if not gpus and not host and not site_results and site_control is None and not beats and not pg:
         print("No GPUs, no host data, no site probes and no heartbeat files; nothing to publish "
               "(check TELEMETRY_NVIDIA / TELEMETRY_LHM / TELEMETRY_HOST / TELEMETRY_SITES / "
@@ -208,6 +222,7 @@ def run_once():
                                + pane.heartbeat_lines(beats)
                                + pane.inbox_lines(box)
                                + pane.db_lines(pg)
+                               + pane.llm_lines(llm)
                                + pane.storage_lines(store)
                                + pane.version_lines(config.VERSION, config.UPDATE_RING, config.VERSION_NUM)
                                + pane.sends_lines(sending_kinds(folders)),
